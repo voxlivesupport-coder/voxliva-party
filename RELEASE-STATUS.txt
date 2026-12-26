@@ -1,0 +1,8 @@
+VoxLiva — 2026-12-18 pass 3.  PRODUCTION READY: NOT VERIFIED.   Verdict: NOT READY (not even STAGING READY until the checklist below is run).
+Verified here: npm run check PASS; npm test 565/565 PASS (503 before); npm run build PASS; verify:ui PASS.
+FAIL: npm run test:e2e (identical failure on the untouched original; not investigated).
+BLOCKED (no PostgreSQL / Redis / network / Android SDK / Firebase): integration, verify:migrations, wallet+seat concurrency, redis+recharge integration, npm audit, APK/AAB, device tests.
+Implemented this pass (unit-tested only): admin RBAC (all modules), manual UPI recharge, Redis limiter/locks/leader, device tokens + FCM sender, TOTP step-up.
+Not done: Android work, full CSP, S3/R2, lockfile, Teen Patti seat features. See VoxLiva-PRODUCTION-COMPLETION-REPORT.md and docs/PRODUCTION-CHECKLIST.md.
+
+2026-12-19 support / Play Store preparation update: support email wired into in-app help; external HTML privacy policy and account-deletion request page added; Account -> Delete Account entry added; source syntax PASS; build PASS (218 patches); UI baseline verification PASS; npm test PASS (580/580). E2E is BLOCKED because Playwright is unavailable in this environment. Google Play release remains NOT READY: no production HTTPS domain configured (Capacitor server.url is still YOUR-DOMAIN-HERE), no generated Android Gradle project/AAB, target API 36 not verified, and production DB/Redis/Firebase/LiveKit/FCM/voice tests and deletion operations are unverified. See PLAY-STORE-RELEASE-READINESS-2026-12-19.md.

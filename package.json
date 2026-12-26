@@ -1,0 +1,54 @@
+{
+  "name": "voxliva",
+  "version": "0.1.0",
+  "description": "VoxLiva voice-room application (Express + Socket.IO + PostgreSQL)",
+  "main": "server.js",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "migrate": "node scripts/migrate.js",
+    "seed:admin": "node scripts/seed-admin.js",
+    "check": "node scripts/check-syntax.js",
+    "test": "node --test tests/*.test.js",
+    "build:frontend": "node scripts/build-frontend.js",
+    "verify:ui": "node scripts/verify-ui.js",
+    "test:e2e": "node tests/e2e/startup.e2e.js && node tests/e2e/bridge.e2e.js && node tests/e2e/room.e2e.js && node tests/e2e/mesh-voice.e2e.js",
+    "test:integration": "node tests/integration/pg.integration.js",
+    "healthcheck": "node scripts/healthcheck.js",
+    "doctor": "node scripts/doctor.js",
+    "postinstall": "node scripts/vendor-svga.js && node scripts/vendor-lottie.js",
+    "test:frames": "node tests/e2e/frame-render.e2e.js",
+    "build": "npm run check && npm run build:frontend && npm run verify:ui",
+    "test:svg-integration": "node tests/integration/svg-assets.integration.js",
+    "reconcile:wallet": "node scripts/reconcile-wallet.js",
+    "verify:migrations": "node scripts/verify-migrations.js",
+    "test:greedy-pg": "node scripts/test-greedy-wheel-pg.js",
+    "test:wallet-concurrency": "node scripts/test-wallet-concurrency.js",
+    "test:seat-concurrency": "node scripts/test-seat-concurrency.js",
+    "test:redis-integration": "node tests/integration/redis.integration.js",
+    "test:recharge-integration": "node tests/integration/recharge.integration.js",
+    "release:preflight": "node scripts/release-preflight.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5",
+    "pg": "^8.11.5",
+    "dotenv": "^16.4.5",
+    "cors": "^2.8.5",
+    "compression": "^1.7.4",
+    "livekit-client": "^2.5.0",
+    "svgaplayerweb": "2.3.2",
+    "lottie-web": "5.12.2",
+    "ioredis": "^5.4.1",
+    "@socket.io/redis-adapter": "^8.3.0"
+  },
+  "optionalDependencies": {
+    "firebase-admin": "^12.6.0",
+    "livekit-server-sdk": "^2.19.1"
+  },
+  "devDependencies": {
+    "playwright": "^1.55.0"
+  }
+}

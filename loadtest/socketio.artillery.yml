@@ -1,0 +1,21 @@
+config:
+  target: "{{ $processEnvironment.BASE_URL }}"
+  phases:
+    - duration: 60
+      arrivalRate: 2
+      rampTo: 20
+  engines:
+    socketio: {}
+  processor: "./socketio-processor.cjs"
+scenarios:
+  - name: "authenticated room join and leave"
+    engine: socketio
+    flow:
+      - emit:
+          channel: "room:join"
+          data:
+            roomId: "{{ ROOM_ID }}"
+      - think: 10
+      - emit:
+          channel: "room:leave"
+          data: {}

@@ -1,0 +1,3 @@
+- 2026-12-26: SVIP privileges enforced by level (M1 = 1,000,000+ gifted); visitor list with IDs; golden animated ID for SVIP5+; M1 badge.
+- Fixed: literal \n in frontend/voxPatches.js (Daily Diamond) broke the main page script.
+- Room seat profile now opens the app's full profile page (room keeps running); received-gift history with picture, sender and date on profiles (GET /api/users/:id/gift-history, read only).

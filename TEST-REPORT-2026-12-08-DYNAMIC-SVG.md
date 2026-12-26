@@ -1,0 +1,3 @@
+# Test report 2026-12-08
+Verified in the build sandbox: `node scripts/check-syntax.js` OK · `node scripts/build-frontend.js` OK (159 patches) · `node scripts/verify-ui.js` OK · `node --test tests/*.test.js` 358 pass / 0 fail (incl. malicious SVG rejection, no orphan rows on failed upload, price from server, duplicate/concurrent buy, permanent duplicate, assign/extend/revoke, soft delete, admin routes all behind requireAdmin).
+NOT verified here (needs your machine): real PostgreSQL behaviour (`npm run test:svg-integration`), browser rendering of SVG frames/gifts on seats and in the Gift Box, e2e Playwright tests, `npm install`/app start.

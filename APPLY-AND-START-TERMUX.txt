@@ -1,0 +1,11 @@
+VOXLIVA UPDATE — 2026-12-14
+
+1) Download this ZIP to Android Download.
+2) Stop the currently running VoxLiva server with Ctrl+C in its terminal.
+3) Run this one command in Termux:
+
+cd ~/storage/shared/Download && unzip -o VoxLiva-2026-12-14-VEHICLE-CENTER-FIX-FIREBASE-TERMUX.zip -d "$HOME" && cd "$HOME/voxliva_audit" && chmod +x START-VOXLIVA-TERMUX.sh && bash START-VOXLIVA-TERMUX.sh
+
+This overwrites project source files from this ZIP, but the ZIP does not contain .env, node_modules, or PostgreSQL data. Your existing .env and database are preserved. The launcher validates Firebase, checks PostgreSQL, runs syntax checks and migrations, then starts the server. It never resets or deletes the database.
+
+If your project directory is not ~/voxliva_audit, change only the extraction destination/path to match your existing project folder.

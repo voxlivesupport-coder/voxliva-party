@@ -1,0 +1,28 @@
+# VoxLiva — targeted repair, 2026-11-26
+
+No database migration is needed (checked: `rooms.is_locked`, `users.dp_banned` and the unique ledger index `uq_ledger_idem` already exist in migrations 001/010/011). Seller, Family and SBIP code and tables were not touched.
+The two old files CHANGELOG/TEST-REPORT-2026-11-24 described code that was not in the uploaded ZIP; they are replaced by this file and TEST-REPORT-2026-11-26.md.
+
+## Main application (Phase 1)
+| # | Problem | Root cause | Fix (files) |
+|---|---|---|---|
+| 1 | Ghost user on top / numbered seats | Seats left in the DB by a crash/restart were shown to everyone; nothing compared seats with who is really connected | `server/sockets/hub.js`: `reconcileSeats()` on every join empties seats whose occupant is not present (DB + `seat:update` to the room). A user inside the 15 s reconnect grace keeps the seat. |
+| 2 | One user's DP shown for another | In a live room `S.hostPhoto` is the OWNER's photo but the "me" fallback in seat/member rendering used it; DP changes were never pushed (sockets kept a stale user object) | `frontend/room-bridge.inc.js` (`rtMine()`, `onMemberUpdated`, `room:updated` owner card), `frontend/roomPatches.js` (me-fallback = `rtMyPhoto()`), `server/sockets/hub.js` (`userUpdated()` replaces only that user's card), `server/routes/users.js` + `server/app.js` (photo/profile update pushes to the room), `public/js/vox-room.js` (`member:updated`) |
+| 3 | Gifts disappear | Gift events had no id (duplicates could not be told from new ones), unknown gifts were dropped silently, a reconnect lost the lines, a retry of an "everyone" gift after the seats changed was not recognised as a replay | `hub.js` (`gift:sent` carries the transaction id; join snapshot includes completed gifts), `server/services/walletService.js` (replay = sender's ledger key; `roomGifts`), `server/wallet/pgWalletStore.js` (`roomGifts` query), `room-bridge.inc.js` (dedupe by id, unknown gift still listed, history merged in time order with NO replayed animation) |
+| 3b | Duplicate listeners | Calls made before the token was ready each created their own socket | `public/js/vox-room.js`: one shared pending-socket promise |
+| 4/5 | PK timer / stars / Red-Blue | Server logic already used server time, the receiver's seat and one score per transaction id (verified by tests, incl. restart rebuild and deadline). The gift-id/replay fixes above close the double-count paths. | no new rule invented — see "PK calculation" |
+| 6 | Game diamonds | Greedy Baby: leave → bet again → leave again in one round used the same refund ledger key twice; the unique ledger index would reject the 2nd refund (chips lost). Embedded game clients reused one retry key for a DIFFERENT chair/food, so the 2nd bet was silently swallowed as a "replay". | `server/games/greedyBaby.js` (one refund key per refund event), `frontend/gamePatches.js` (retry key bound to chair/food/side + chip; `public/index.html` rebuilt) |
+
+### PK calculation (existing rule, documented — unchanged)
+Score = diamonds the SERVER charged for that gift transaction (`price × quantity`, split evenly between receivers by `splitEvenly`). The receiver's CURRENT seat decides the team: seat index `i % 4 < 2` → Team 1/Pink (seats No.1, 2, 5, 6), otherwise Team 2/Blue (No.3, 4, 7, 8). The owner's top seat (index 8) is in no team and scores nothing. A gift counts only if PK is running, it was received strictly before `endsAt` (gifts already in flight before the deadline are waited for, max 3 s) and its transaction id was not counted before (`pk_gift_scores.gift_tx_id` UNIQUE). Winner = higher team total, equal = draw. Countdown = `endsAt − serverNow` (both from the server); after a restart the battle and every scored gift are rebuilt from the DB the first time someone joins the room.
+
+## Admin Panel (Phase 3) — `server/routes/admin.js`, `public/admin.html`, `server/app.js`
+- **Wallet Management (was broken):** the page posted to `/api/admin/wallet/adjust`, which did not exist. Added `POST /api/admin/wallet/adjust` (through `walletService.adminAdjust`: reason required, never negative, ledger + audit row in one transaction, optional idempotency key so a double submit applies once, `wallet:changed` pushed to the user's devices) and `GET /api/admin/wallet/:id` (balances + ledger). The page shows balance/history and reuses one key only for a retry of the same adjustment.
+- **Gifting Management:** `GET /api/admin/gift-transactions` (sender, receiver, gift, quantity, diamonds, room; filters are bound parameters), `POST /api/admin/gifts/:id/action` enable/disable (audited; history never modified); page shows both.
+- **User Management:** `GET /api/admin/users/:id` (details, wallet, rooms, sessions; internal numeric id not exposed) + "Details" button. Existing search/ban/suspend/force-logout kept.
+- **DP Ban/Unban:** also updates the live room immediately (`hub.userUpdated`). Upload refusal (`dp_banned`, 403) was already enforced server-side and is covered by a test.
+- **ID Ban:** unchanged and verified by test: ban revokes refresh tokens and drops live sockets; `authenticate()` rejects banned users.
+- **Room Management:** the lock is now ENFORCED on join (`hub.js`: new visitors get `room_locked`; owner, admins and people already inside are not affected). Close/reopen/lock actions unchanged and audited.
+
+## Tests added / now passing
+`tests/regression-fixes.test.js` (27, existing spec — 15 were failing), `tests/admin-modules.test.js` (7, 5 were failing), `tests/games-wallet.test.js` (1 was failing), new `tests/repair-2026-11-26.test.js` (4). Test helper `tests/helpers/memoryWalletStore.js` gained `roomGifts` and full user objects.

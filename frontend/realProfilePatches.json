@@ -1,0 +1,142 @@
+[
+  {
+    "name": "uProf: no invented follower count",
+    "find": "u.pid=String(10000000+x%90000000);u.fol=x%500;}",
+    "replace": "u.pid=String(10000000+x%90000000);u.fol=0;}"
+  },
+  {
+    "name": "openProfile: works for any user (seat, ranking, list)",
+    "find": "function openProfile(i){\n  var s=S.seats[i];if(!s||!s.user)return;var u=uProf(s.user),x=0;",
+    "replace": "function openProfile(i){var s=S.seats[i];if(!s||!s.user)return;openProfileUser(s.user);}\nfunction openProfileUser(su){\n  var u=uProf(su),x=0;"
+  },
+  {
+    "name": "openProfile: remove invented following/visitors",
+    "find": "if(u.fng===undefined)u.fng=(x>>3)%30;if(u.vis===undefined)u.vis=20+(x>>5)%400;save();",
+    "replace": "u.fng=null;u.vis=null;"
+  },
+  {
+    "name": "openProfile: real photo",
+    "find": "circ(76,253,'@@LT@@div class=\"gav\" style=\"background:'+u.color+';font-size:110px\">'+esc(u.name.charAt(0))+'@@LT@@/div>')",
+    "replace": "circ(76,253,rpAvatar(u,110))"
+  },
+  {
+    "name": "openProfile: real name/gender badge",
+    "find": "esc(u.name)+'@@LT@@span style=\"width:56px;height:56px;border-radius:50%;background:#3a9cf0;font-size:38px;line-height:56px;text-align:center\">♂@@LT@@/span>",
+    "replace": "'@@LT@@span id=\"pfNm\">'+esc(u.name)+'@@LT@@/span>@@LT@@span id=\"pfGd\" style=\"width:56px;height:56px;border-radius:50%;background:'+rpGender(u).bg+';font-size:38px;line-height:56px;text-align:center;'+(rpGender(u).show?'':'display:none')+'\">'+rpGender(u).sym+'@@LT@@/span>"
+  },
+  {
+    "name": "openProfile: real counters with ids",
+    "find": "[['pfFol',u.fol,'Followers',148],['',u.fng,'Following',423],['',u.vis,'Visitors',682]]",
+    "replace": "[['pfFol',(u.fol==null?'–':u.fol),'Followers',148],['pfFng',(u.fng==null?'–':u.fng),'Following',423],['pfVis',(u.vis==null?'–':u.vis),'Visitors',682]]"
+  },
+  {
+    "name": "openProfile: bio id",
+    "find": "'@@LT@@div style=\"position:absolute;left:46px;right:46px;top:290px;min-height:150px",
+    "replace": "'@@LT@@div id=\"pfBio\" style=\"position:absolute;left:46px;right:46px;top:290px;min-height:150px"
+  },
+  {
+    "name": "openProfile: follow state from server",
+    "find": "function fol(){var on=!!S.fl[fk];$o('#pfFollow').textContent=on?'Following':'＋ Follow';$o('#pfFol').textContent=u.fol;}",
+    "replace": "function fol(){var on=!!u.isFol;$o('#pfFollow').textContent=on?'Following':'＋ Follow';$o('#pfFol').textContent=(u.fol==null?'–':u.fol);}"
+  },
+  {
+    "name": "openProfile: real follow click",
+    "find": "$o('#pfFollow').onclick=function(){if(S.fl[fk]){delete S.fl[fk];u.fol=Math.max(0,u.fol-1);}else{S.fl[fk]=1;u.fol++;}save();fol();};",
+    "replace": "$o('#pfFollow').onclick=function(){rpFollowToggle(u,fol);};"
+  },
+  {
+    "name": "openProfile: load real data",
+    "find": "$o('#pfChat').onclick=function(){openUserChat(u);};",
+    "replace": "$o('#pfChat').onclick=function(){openUserChat(u);};rpHydrate(u,ov,$o,fol);"
+  },
+  {
+    "name": "seat popup: follow state",
+    "find": "var s=S.seats[i],u=uProf(s.user),fl=!!S.fl[u.pid];save();",
+    "replace": "var s=S.seats[i],u=uProf(s.user),fl=!!u.isFol;"
+  },
+  {
+    "name": "seat popup: follower number id",
+    "find": "@@LT@@span>'+u.fol+' Followers@@LT@@/span>",
+    "replace": "@@LT@@span id=\"pcFolN\">'+(u.fol==null?'–':u.fol)+' Followers@@LT@@/span>"
+  },
+  {
+    "name": "seat popup: load real data",
+    "find": "sh.style.borderRadius='48px 48px 0 0';\n    sh.querySelectorAll('[data-ac]')",
+    "replace": "sh.style.borderRadius='48px 48px 0 0';rpHydrateCard(u,sh);\n    sh.querySelectorAll('[data-ac]')"
+  },
+  {
+    "name": "seat popup: real follow click",
+    "find": "$('#pcFol').onclick=function(){if(S.fl[u.pid]){delete S.fl[u.pid];u.fol=Math.max(0,u.fol-1);}else{S.fl[u.pid]=1;u.fol++;}save();profileCard(i);};",
+    "replace": "$('#pcFol').onclick=function(){rpFollowToggle(u,function(){profileCard(i);});};"
+  },
+  {
+    "name": "room chat card: follow state",
+    "find": "function fol(){$o('#ucFol').textContent=S.fl[fk]?'Following':'＋ Follow';}",
+    "replace": "function fol(){$o('#ucFol').textContent=u.isFol?'Following':'＋ Follow';}"
+  },
+  {
+    "name": "room chat card: real follow click",
+    "find": "$o('#ucFol').onclick=function(){if(S.fl[fk]){delete S.fl[fk];u.fol=Math.max(0,u.fol-1);}else{S.fl[fk]=1;u.fol++;}save();fol();};",
+    "replace": "$o('#ucFol').onclick=function(){rpFollowToggle(u,fol);};"
+  },
+  {
+    "name": "room chat card: load follow state",
+    "find": "  fol();if(window.__rt&&__rt.ready)__rt.dmAttach(u,ov,$o);\n  $o('#ucBack').onclick=function(){ov.remove();};",
+    "replace": "  fol();rpFetch(u,true).then(fol).catch(function(){});if(window.__rt&&__rt.ready)__rt.dmAttach(u,ov,$o);\n  $o('#ucBack').onclick=function(){ov.remove();};"
+  },
+  {
+    "name": "ranking: group by user id, keep id + photo",
+    "find": "function rankData(k){var st=periodStart(k),m={};S.contrib.forEach(function(c){if(c.t>=st)m[c.n]=(m[c.n]||0)+c.a;});return Object.keys(m).map(function(n){return [n,m[n]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,50);}",
+    "replace": "function rankData(k){var st=periodStart(k),m={},info={};S.contrib.forEach(function(c){if(c.t>=st){var key=c.p||('n:'+c.n);m[key]=(m[key]||0)+c.a;info[key]=[c.n,c.p||null,c.ph||null];}});return Object.keys(m).map(function(key){return [info[key][0],m[key],info[key][1],info[key][2]]}).sort(function(a,b){return b[1]-a[1]}).slice(0,50);}"
+  },
+  {
+    "name": "ranking: real photo",
+    "find": "var av=r[0]===S.hostName?(S.hostPhoto?",
+    "replace": "var av=((r[2]&&r[2]===rtMyId())||(!r[2]&&r[0]===S.hostName))?(S.hostPhoto?"
+  },
+  {
+    "name": "ranking: photo for others",
+    "find": "'@@LT@@div class=\"gav\" style=\"background:#7a6cc8\">'+esc(r[0].charAt(0))+'@@LT@@/div>';\n   return",
+    "replace": "rpAvatar({photo:r[3],name:r[0],color:'#7a6cc8'},56);\n   return"
+  },
+  {
+    "name": "ranking: row opens the profile",
+    "find": "'@@LT@@div style=\"display:flex;align-items:center;padding:26px 48px;border-bottom:2px solid #eee\">",
+    "replace": "'@@LT@@div data-rp=\"'+esc(r[2]||'')+'\" data-rn=\"'+esc(r[0])+'\" data-rf=\"'+esc(r[3]||'')+'\" style=\"display:flex;align-items:center;padding:26px 48px;border-bottom:2px solid #eee'+(r[2]?';cursor:pointer':'')+'\">"
+  },
+  {
+    "name": "ranking: tap handler",
+    "find": "sh.querySelectorAll('[data-k]').forEach(function(e){e.onclick=function(){openRank(e.getAttribute('data-k'))}});});}",
+    "replace": "sh.querySelectorAll('[data-k]').forEach(function(e){e.onclick=function(){openRank(e.getAttribute('data-k'))}});sh.querySelectorAll('[data-rp]').forEach(function(e){var pid=e.getAttribute('data-rp');if(!pid)return;e.onclick=function(){closeSheet();setTimeout(function(){openProfileByPid(pid,e.getAttribute('data-rn'),e.getAttribute('data-rf'));},50);};});});}"
+  },
+  {
+    "name": "full profile: fix CP card self-check variable",
+    "find": "if(cpUi()&&!s.user.me){var cs=document.createElement('div');cs.style.cssText='position:absolute;left:48px;width:984px;top:2045px;height:150px';ov.appendChild(cs);cpUi().card(cs,u.pid);}",
+    "replace": "if(cpUi()&&!rpIsMe(u)){var cs=document.createElement('div');cs.style.cssText='position:absolute;left:48px;width:984px;top:2045px;height:150px';ov.appendChild(cs);cpUi().card(cs,u.pid);}"
+  },
+  {
+    "name": "full profile: put Follow beside badges so it is immediately visible",
+    "find": "'@@LT@@div id=\"pfBadges\" style=\"position:absolute;left:72px;top:900px;width:940px;height:160px;display:flex;gap:16px;overflow:hidden\">'+bd+'@@LT@@/div>'+",
+    "replace": "'@@LT@@div id=\"pfBadges\" style=\"position:absolute;left:72px;top:900px;width:940px;height:160px;display:flex;align-items:center;gap:16px;overflow:hidden\">'+bd+'@@LT@@div id=\"pfFollow\" style=\"flex:none;min-width:250px;height:112px;padding:0 28px;box-sizing:border-box;border-radius:56px;background:#1fd6a8;color:#fff;font-size:48px;font-weight:800;text-align:center;line-height:112px;cursor:pointer\">＋ Follow@@LT@@/div>@@LT@@/div>'+"
+  },
+  {
+    "name": "full profile: remove clipped duplicate bottom Follow button",
+    "find": "'@@LT@@div style=\"position:absolute;left:45px;top:2215px;width:990px;height:130px;display:flex;gap:30px\">@@LT@@div id=\"pfFollow\" style=\"flex:1;border-radius:65px;background:#1fd6a8;color:#fff;font-size:64px;font-weight:800;text-align:center;line-height:130px;cursor:pointer\">@@LT@@/div>@@LT@@div id=\"pfChat\" style=\"flex:1;border-radius:65px;background:#1fd6a8;color:#fff;font-size:64px;font-weight:800;text-align:center;line-height:130px;cursor:pointer\">💬 Chat@@LT@@/div>@@LT@@/div>';",
+    "replace": "'@@LT@@div style=\"position:absolute;left:45px;top:2215px;width:990px;height:130px;display:flex;gap:30px\">@@LT@@div id=\"pfChat\" style=\"flex:1;border-radius:65px;background:#1fd6a8;color:#fff;font-size:64px;font-weight:800;text-align:center;line-height:130px;cursor:pointer\">💬 Chat@@LT@@/div>@@LT@@/div>';"
+  },
+  {
+    "name": "seat quick card: move Follow above profile actions",
+    "find": "'@@LT@@div style=\"display:flex;justify-content:space-between;align-items:center;padding:0 70px;font-size:46px;color:#888\">@@LT@@span>Id: '+u.pid+'@@LT@@/span>@@LT@@span id=\"pcFolN\">'+(u.fol==null?'–':u.fol)+' Followers@@LT@@/span>@@LT@@/div>'+",
+    "replace": "'@@LT@@div style=\"display:flex;justify-content:space-between;align-items:center;padding:0 70px;font-size:46px;color:#888\">@@LT@@span>Id: '+u.pid+'@@LT@@/span>@@LT@@span id=\"pcFolN\">'+(u.fol==null?'–':u.fol)+' Followers@@LT@@/span>@@LT@@/div>'+\n   '@@LT@@div id=\"pcFol\" style=\"margin:28px 70px 0;height:104px;border-radius:54px;border:4px solid #fcc419;color:#f5b400;text-align:center;line-height:104px;font-size:52px;font-weight:700;cursor:pointer\">'+(fl?'Following':'＋ Follow')+'@@LT@@/div>'+"
+  },
+  {
+    "name": "seat quick card: remove duplicate Follow from bottom action row",
+    "find": "'@@LT@@div style=\"display:flex;gap:60px;padding:30px 90px 60px\">@@LT@@div id=\"pcFol\" style=\"flex:1;text-align:center;font-size:56px;font-weight:700;line-height:116px;border-radius:60px;cursor:pointer;'+(fl?'background:#f1f1f1;color:#999;border:4px solid #f1f1f1':'border:4px solid #fcc419;color:#f5b400')+'\">'+(fl?'Following':'Follow')+'@@LT@@/div>'+",
+    "replace": "'@@LT@@div style=\"display:flex;gap:60px;padding:30px 90px 60px\">'+"
+  },
+  {
+    "name": "full profile: keep identity header fixed and scroll profile content independently",
+    "find": "position:absolute;left:0;top:1260px;width:1080px;height:1140px;background:#fafafa;border-radius:48px 48px 0 0;color:#222;overflow:hidden",
+    "replace": "position:absolute;left:0;top:1260px;width:1080px;height:1140px;background:#fafafa;border-radius:48px 48px 0 0;color:#222;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;-webkit-overflow-scrolling:touch"
+  }
+]

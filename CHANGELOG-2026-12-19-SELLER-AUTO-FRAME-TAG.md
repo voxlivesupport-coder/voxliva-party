@@ -1,0 +1,5 @@
+# 2026-12-19 — Seller frame + tag are automatic; seller removal cleans everything
+- `seller_treasure` and `super_admin_gorilla` (already in the catalog, inactive, NOT in the shop) stay admin-only: give them from Admin Panel > Frame Management > "Send frame to a user" by the 8-digit ID. No migration needed.
+- Creating a seller (Admin > Seller Center) now automatically gives that user the permanent Seller Treasure frame (equipped at once) and the `seller` profile tag. Approving a legacy seller request does the same.
+- New "সেলার রিমুভ" button (POST /api/admin/seller-center/:id/remove): removes the frame (also unequips it), the seller tag, and the seller setup (status, seller ID, WhatsApp, Official flag). The diamond ledger/recharge history is kept. A seller who still holds diamonds must be deducted to 0 first. Re-adding the same user later works again.
+- Files: server/seller/sellerPerks.js (new), sellerService.js, pgSellerStore.js, routes/seller.js, routes/admin.js, public/admin.html, tests/sellerPerks.test.js.

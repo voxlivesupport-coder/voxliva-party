@@ -1,0 +1,5 @@
+{
+  "markupSha": "a7ba4a48125e6efa0f82c7f0d82cd53bc32618d5fc4d85148e578b5cc483af12",
+  "approvedAt": "2026-12-26T09:32:04.136Z",
+  "note": "Approved markup/CSS of public/index.html (outside <script> blocks). Regenerate with: node scripts/verify-ui.js --approve"
+}

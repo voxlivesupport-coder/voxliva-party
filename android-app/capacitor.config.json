@@ -1,0 +1,21 @@
+{
+  "appId": "com.voxliva.app",
+  "appName": "VoxLiva",
+  "webDir": "../public",
+  "server": {
+    "url": "https://YOUR-DOMAIN-HERE",
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false
+  },
+  "plugins": {
+    "FirebaseAuthentication": {
+      "providers": [
+        "google.com"
+      ],
+      "skipNativeAuth": false
+    }
+  }
+}

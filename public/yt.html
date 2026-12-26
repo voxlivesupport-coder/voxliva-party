@@ -1,0 +1,52 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="origin">
+<title>VoxLiva video</title>
+<style>html,body{margin:0;height:100%;background:#000;overflow:hidden;font-family:sans-serif}iframe{position:absolute;inset:0;width:100%;height:100%;border:0}
+#m{position:absolute;inset:0;display:none;flex-direction:column;align-items:center;justify-content:center;color:#fff;text-align:center;padding:20px;background:#000;z-index:2}
+#um{position:absolute;left:50%;bottom:14px;transform:translateX(-50%);z-index:3;background:#1fcfa0;color:#fff;font-weight:700;border-radius:22px;padding:9px 18px;cursor:pointer;font-size:15px}
+#m a{margin-top:14px;background:#fff;color:#000;border-radius:20px;padding:9px 18px;text-decoration:none;font-weight:700}</style></head>
+<body><div id="um" style="display:none">🔇 Tap to unmute</div><div id="m"><div id="mt"></div><a id="ml" target="_blank" rel="noopener">Watch on YouTube</a></div>
+<script>
+// Real same-origin page (not srcdoc) that hosts the YouTube player, so YouTube always gets a proper Referer/origin.
+(function () {
+  var q = new URLSearchParams(location.search), vid = (q.get('v') || '').replace(/[^A-Za-z0-9_-]/g, ''), list = (q.get('list') || '').replace(/[^A-Za-z0-9_-]/g, ''),
+      auto = q.get('a') === '1', loop = q.get('l') === '1', seek = Math.max(0, Math.min(parseInt(q.get('s'), 10) || 0, 21600)), player = null, ready = false, f;
+  function post(o) { try { parent.postMessage(JSON.stringify(o), '*'); } catch (e) {} }
+  function link() { return list && !vid ? 'https://www.youtube.com/playlist?list=' + list : 'https://www.youtube.com/watch?v=' + vid; }
+  function fail(code, show) {
+    post({ event: 'onError', info: code });
+    if (show) { document.getElementById('mt').textContent = 'The video player could not load. Check the internet connection.'; document.getElementById('ml').href = link(); document.getElementById('m').style.display = 'flex'; }
+  }
+  var src = 'https://www.youtube.com/embed/' + (vid || 'videoseries') + '?enablejsapi=1&playsinline=1&rel=0&autoplay=' + (auto ? 1 : 0) + '&origin=' + encodeURIComponent(location.origin) + '&widget_referrer=' + encodeURIComponent((document.referrer || location.origin).split('#')[0]);
+  if (list && !vid) src += '&list=' + list; else if (loop) src += '&loop=1&playlist=' + vid; if (list && vid) src += '&list=' + list;
+  if (seek && vid) src += '&start=' + seek;   // joined late: start where the room is
+  f = document.createElement('iframe'); f.id = 'yt'; f.src = src; f.title = 'YouTube video';
+  f.setAttribute('allow', 'autoplay; encrypted-media; picture-in-picture; fullscreen; web-share');
+  f.setAttribute('allowfullscreen', ''); f.setAttribute('referrerpolicy', 'origin');
+  document.body.appendChild(f);
+  var t = setTimeout(function () { if (!ready) fail('timeout', true); }, 15000);
+  window.onYouTubeIframeAPIReady = function () {
+    try { player = new YT.Player(f, { events: { onReady: function () { ready = true; clearTimeout(t); post({ event: 'onReady' }); if (auto) autoGuard(); },
+        onStateChange: function (e) { if (e.data === 0) post({ event: 'onEnded' }); }, onError: function (e) { ready = true; clearTimeout(t); fail(e.data, false); } } }); } catch (e) { fail('api', true); }
+  };
+  // Autoplay with sound is blocked on many phones. If it did not start, start it MUTED (always allowed) and offer one tap to unmute.
+  function autoGuard() {
+    setTimeout(function () {
+      try {
+        if (player.getPlayerState() === 1) return;
+        player.mute(); player.playVideo();
+        var um = document.getElementById('um'); um.style.display = 'block';
+        um.onclick = function () { try { player.unMute(); player.playVideo(); } catch (x) {} um.style.display = 'none'; };
+      } catch (x) {}
+    }, 2500);
+  }
+  var s = document.createElement('script'); s.src = 'https://www.youtube.com/iframe_api'; s.onerror = function () { fail('api', true); }; document.head.appendChild(s);
+  window.addEventListener('message', function (e) {
+    if (typeof e.data !== 'string') return; var d; try { d = JSON.parse(e.data); } catch (x) { return; }
+    if (!d || d.event !== 'command' || !player) return;
+    var fn = String(d.func || '').toLowerCase();
+    try { if (fn === 'mute') player.mute(); else if (fn === 'unmute') player.unMute(); else if (fn === 'playvideo') player.playVideo(); else if (fn === 'pausevideo') player.pauseVideo(); } catch (x) {}
+  });
+})();
+</script></body></html>
