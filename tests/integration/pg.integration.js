@@ -14,6 +14,7 @@ const { getPool, close } = require('../../server/db');
 const { migrate } = require('../../scripts/migrate');
 const { createWalletService } = require('../../server/services/walletService');
 const pgWalletStore = require('../../server/wallet/pgWalletStore');
+const { createTeenPatti } = require('../../server/games/teenPatti');
 
 const results = [];
 async function check(name, fn) { try { await fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name + ' -> ' + (e && e.message)]); } }
@@ -68,6 +69,58 @@ const key = (p) => p + '-' + Math.random().toString(16).slice(2, 12) + Date.now(
     const a = await mkUser(0, 5000); const k = key('ex');
     await svc.exchangeBeans(a, 1000, k); await svc.exchangeBeans(a, 1000, k);
     assert.deepEqual(await bal(a), { diamonds: 330, beans: 4000 });
+  });
+  await check('transaction rollback: a failure after a debit leaves wallet and ledger unchanged', async () => {
+    const u = await mkUser(1000);
+    const before = await bal(u);
+    await assert.rejects(() => svc.withWallets([u], async ({ apply }) => {
+      await apply({ userId: u, currency: 'diamonds', delta: -123, kind: 'rollback_test', idempotencyKey: key('rollback') });
+      throw new Error('injected transaction failure');
+    }), /injected transaction failure/);
+    assert.deepEqual(await bal(u), before);
+    const ledger = await pool().query("SELECT count(*)::int AS n FROM wallet_ledger WHERE user_id=$1 AND kind='rollback_test'", [u]);
+    assert.equal(ledger.rows[0].n, 0);
+  });
+  await check('Teen Patti: duplicate bets debit once, payout is ledger-exact, and a persisted round survives recovery', async () => {
+    const u = await mkUser(1000000);
+    await pool().query("INSERT INTO wallet_ledger(user_id,currency,delta,balance_after,kind,ref_type,idempotency_key,meta) VALUES($1,'diamonds',1000000,1000000,'test_seed','wallet_test',$2,'{}')", [u, key('tp-seed')]);
+    let nowMs = Date.now();
+    const tp = createTeenPatti({
+      wallet: svc,
+      store: pgWalletStore,
+      now: () => nowMs,
+      timers: { setTimeout: () => ({}), clearTimeout: () => {} }
+    });
+    await tp.start();
+    const betting = tp._round();
+    assert.equal(betting.phase, 'betting');
+    const betKey = key('tp-bet');
+    const out = await Promise.allSettled(Array.from({ length: 20 }, () => tp.bet(u, 'A', 1000, betKey)));
+    assert.ok(out.every((r) => r.status === 'fulfilled'));
+    assert.equal((await bal(u)).diamonds, 999000);
+    const betLedger = await pool().query("SELECT count(*)::int AS n, COALESCE(SUM(delta),0)::bigint AS delta FROM wallet_ledger WHERE user_id=$1 AND kind='teenpatti_bet'", [u]);
+    assert.equal(betLedger.rows[0].n, 1);
+    assert.equal(Number(betLedger.rows[0].delta), -1000);
+
+    nowMs = betting.endsAt + 1;
+    await tp._closeRound();
+    const result = tp._round();
+    assert.equal(result.phase, 'result');
+    const payout = result.winner === 'A' ? 2900 : 0;
+    assert.equal((await bal(u)).diamonds, 999000 + payout);
+    const winLedger = await pool().query("SELECT count(*)::int AS n, COALESCE(SUM(delta),0)::bigint AS delta FROM wallet_ledger WHERE user_id=$1 AND kind='teenpatti_win'", [u]);
+    assert.equal(winLedger.rows[0].n, payout ? 1 : 0);
+    assert.equal(Number(winLedger.rows[0].delta), payout);
+
+    const recovered = createTeenPatti({
+      wallet: svc,
+      store: pgWalletStore,
+      now: () => nowMs,
+      timers: { setTimeout: () => ({}), clearTimeout: () => {} }
+    });
+    await recovered.start();
+    assert.equal(recovered._round().id, result.id);
+    assert.equal(recovered._round().phase, 'result');
   });
   await check('invariant: every wallet equals the sum of its ledger rows (users created above start with a seeded opening balance)', async () => {
     const r = await pool().query(`SELECT w.user_id, w.diamonds, COALESCE(SUM(l.delta) FILTER (WHERE l.currency='diamonds'),0)::bigint AS led

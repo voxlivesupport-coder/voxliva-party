@@ -11,13 +11,32 @@ function txApi(c) {
   return {
     ...vehicleOps(c),                      // vehicle purchase runs inside the same transaction as the Diamond debit
     async lockWallets(ids) {
-      const sorted = [...new Set(ids.map(Number))].sort((a, b) => a - b); // ascending order => no deadlocks
+      const sorted = [...new Set((ids || []).map(Number).filter((id) => Number.isSafeInteger(id) && id > 0))]
+        .sort((a, b) => a - b); // one ascending lock order for every wallet set
+      if (!sorted.length) return {};
+
+      // Insert missing rows in one ordered statement. This avoids N round trips and
+      // gives concurrent new-wallet transactions the same ascending creation order.
+      await c.query(`
+        INSERT INTO wallets(user_id)
+        SELECT id
+        FROM unnest($1::bigint[]) WITH ORDINALITY AS u(id, ord)
+        ORDER BY ord
+        ON CONFLICT (user_id) DO NOTHING
+      `, [sorted]);
+
+      // Lock the whole set in one query. The join's ordinality is retained as an
+      // explicit ascending row order, and FOR UPDATE locks in that result order.
+      const r = await c.query(`
+        SELECT w.user_id, w.diamonds, w.beans
+        FROM unnest($1::bigint[]) WITH ORDINALITY AS u(id, ord)
+        JOIN wallets w ON w.user_id = u.id
+        ORDER BY u.ord
+        FOR UPDATE OF w
+      `, [sorted]);
+
       const out = {};
-      for (const id of sorted) {
-        await c.query('INSERT INTO wallets(user_id) VALUES ($1) ON CONFLICT DO NOTHING', [id]);
-        const r = await c.query('SELECT diamonds, beans FROM wallets WHERE user_id=$1 FOR UPDATE', [id]);
-        out[id] = { diamonds: Number(r.rows[0].diamonds), beans: Number(r.rows[0].beans) };
-      }
+      for (const row of r.rows) out[Number(row.user_id)] = { diamonds: Number(row.diamonds), beans: Number(row.beans) };
       return out;
     },
     async hasLedgerKey(userId, currency, key) { return (await c.query('SELECT 1 FROM wallet_ledger WHERE user_id=$1 AND currency=$2 AND idempotency_key=$3', [userId, currency, key])).rowCount > 0; },

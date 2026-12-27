@@ -41,7 +41,30 @@ const wallet = createWalletService({ store });
     const finalBalance = (await db.getPool().query('SELECT diamonds FROM wallets WHERE user_id=$1', [user.id])).rows[0].diamonds;
     if (first.replayed || !second.replayed || Number(finalBalance) !== 10) throw new Error('admin idempotency replay failed');
 
-    console.log(JSON.stringify({ status: 'VERIFIED', database: dbName, userPublicId: publicId, parallelDebits: 100, successfulDebits: succeeded, rejectedInsufficient: insufficient, finalBalanceAfterDuplicateAdminAdjust: Number(finalBalance), adminSecondCallReplayed: second.replayed }, null, 2));
+    const concurrencyReport = [];
+    for (const concurrentUsers of [10, 25, 50, 100]) {
+      const ids = [];
+      for (let i = 0; i < concurrentUsers; i++) {
+        const pid = `wc-${publicId}-${concurrentUsers}-${i}`;
+        const u = (await db.getPool().query("INSERT INTO users(public_id,display_name) VALUES($1,$2) RETURNING id", [pid, '[WALLET SCALE TEST]'])).rows[0];
+        await db.getPool().query('INSERT INTO wallets(user_id,diamonds,beans) VALUES($1,100,0)', [u.id]);
+        await db.getPool().query("INSERT INTO wallet_ledger(user_id,currency,delta,balance_after,kind,ref_type,idempotency_key,meta) VALUES($1,'diamonds',100,100,'test_seed','wallet_test',$2,'{}')", [u.id, `wallet-scale-seed:${pid}`]);
+        ids.push(u.id);
+      }
+      const out = await Promise.allSettled(Array.from({ length: 100 }, (_, i) => wallet.withWallets([ids[i % concurrentUsers]], async ({ apply }) => {
+        await apply({ userId: ids[i % concurrentUsers], currency: 'diamonds', delta: -1, kind: 'wallet_scale_test', idempotencyKey: `wallet-scale-${publicId}-${concurrentUsers}-${i}` });
+      })));
+      const unexpected = out.filter((r) => r.status === 'rejected');
+      if (unexpected.length) throw new Error(`${concurrentUsers}-user wallet scale had ${unexpected.length} unexpected failures`);
+      for (const id of ids) {
+        const balance = Number((await db.getPool().query('SELECT diamonds FROM wallets WHERE user_id=$1', [id])).rows[0].diamonds);
+        const ledger = Number((await db.getPool().query("SELECT COALESCE(SUM(delta),0)::numeric AS total FROM wallet_ledger WHERE user_id=$1 AND currency='diamonds'", [id])).rows[0].total);
+        if (balance !== ledger) throw new Error(`ledger mismatch at ${concurrentUsers} users: wallet=${balance}, ledger=${ledger}`);
+      }
+      concurrencyReport.push({ concurrentUsers, requests: 100, rejected: 0, poolTotal: db.getPool().totalCount, poolIdle: db.getPool().idleCount, poolWaiting: db.getPool().waitingCount });
+    }
+
+    console.log(JSON.stringify({ status: 'VERIFIED', database: dbName, userPublicId: publicId, parallelDebits: 100, successfulDebits: succeeded, rejectedInsufficient: insufficient, finalBalanceAfterDuplicateAdminAdjust: Number(finalBalance), adminSecondCallReplayed: second.replayed, concurrencyReport }, null, 2));
   } catch (e) { console.error('WALLET_CONCURRENCY_FAILED:', e.message); process.exitCode = 1; }
   finally { await db.close(); }
 })();
