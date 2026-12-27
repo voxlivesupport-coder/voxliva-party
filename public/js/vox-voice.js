@@ -15,6 +15,16 @@
 
   function V() { return w.VoxApi; }
   function fail(msg) { var n = Date.now(); if (n - lastErr < 10000) return; lastErr = n; if (typeof w.VoxVoice.onError === 'function') { try { w.VoxVoice.onError(msg); } catch (e) { /* ignore */ } } }
+  // Staging diagnostics: what this phone saw while publishing. No tokens, names or audio are sent.
+  function report(ev, extra) {
+    try {
+      var p = room && room.localParticipant && room.localParticipant.permissions, e = room && room.engine && room.engine.pcManager;
+      var info = { ev: ev, state: room && room.state, canPublish: st.canPublish, seated: st.seated, mic: st.wantMic,
+        perm: p ? { publish: p.canPublish, sources: p.canPublishSources } : null, pc: e ? e.currentState : null };
+      for (var k in (extra || {})) info[k] = extra[k];
+      var sent = V().api('/api/voice/client-log', { method: 'POST', body: info }); if (sent && sent.catch) sent.catch(function () {});
+    } catch (x) { /* diagnostics must never break voice */ }
+  }
   function load() {
     if (w.LivekitClient) return Promise.resolve(w.LivekitClient);
     return new Promise(function (res, rej) {
@@ -107,13 +117,15 @@
         // Let an unpublish finish before publishing, so the two requests never overlap.
         return Promise.resolve(lkUnpub).then(function () {
           if (room !== r) return;
+          var began = Date.now(); report('publish-start');
           return r.localParticipant.publishTrack(track, { name: 'VoxLiva Room Audio', source: (lk && lk.Track && lk.Track.Source && lk.Track.Source.Microphone) || 'microphone' }).then(function () {
-            if (room === r) { lkPublished = track; lkKey = want; lkFails = 0; } else { try { r.localParticipant.unpublishTrack(track, true); } catch (e) { /* ignore */ } }
+            if (room === r) { lkPublished = track; lkKey = want; lkFails = 0; report('publish-ok', { ms: Date.now() - began }); } else { try { r.localParticipant.unpublishTrack(track, true); } catch (e) { /* ignore */ } }
           });
         });
       });
     }).catch(function (e) {
       if (room !== r || !(wantMic || wantMusic)) return;
+      report('publish-fail', { error: String((e && e.message) || e).slice(0, 160), attempt: lkFails + 1 });
       fail((e && e.message) || 'Room audio could not be published');
       if (++lkFails <= 3) setTimeout(function () { if (room === r) syncLiveKitAudio(); }, 2000 * lkFails);
     }).then(function () {
@@ -164,11 +176,12 @@
         rm.on(L.RoomEvent.TrackUnsubscribed, function (track) { try { track.detach().forEach(function (e) { e.remove(); }); } catch (e) { /* ignore */ } });
         rm.on(L.RoomEvent.Reconnecting, function () { fail('সংযোগ পুনঃস্থাপন হচ্ছে…'); });
         rm.on(L.RoomEvent.Reconnected, function () { retry = 0; apply(); });
-        rm.on(L.RoomEvent.Disconnected, function () {
+        rm.on(L.RoomEvent.Disconnected, function (reason) {
+          if (room === rm) report('disconnected', { reason: reason });
           if (room !== rm) return; room = null; resetPublish();
           if (st.roomId === id) { var wait = Math.min(15000, 1000 * Math.pow(2, retry++)); retryTimer = setTimeout(function () { start().catch(function () { /* retried */ }); }, wait); }
         });
-        return rm.connect(info.url, info.token, connectOpts).then(function () { retry = 0; apply(); });
+        return rm.connect(info.url, info.token, connectOpts).then(function () { retry = 0; report('connected'); apply(); });
       });
     }).catch(function (e) { fail((e && e.message) || 'ভয়েস সংযোগ করা যায়নি। আবার চেষ্টা করা হচ্ছে…'); if (st.roomId === id) { var wait = Math.min(15000, 1000 * Math.pow(2, retry++)); retryTimer = setTimeout(function () { start().catch(function () { /* retried */ }); }, wait); } })
       .then(done, done);

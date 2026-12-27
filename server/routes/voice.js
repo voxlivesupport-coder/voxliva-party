@@ -12,6 +12,10 @@ function createVoiceHandlers({ voice, hub, rooms }) {
       if (hub && typeof hub.handleVoiceWebhook === 'function') await hub.handleVoiceWebhook(event);
       return { body: { accepted: true } };
     },
+    clientLog: async (c) => {
+      console.log('[voice-client] ' + c.user.public_id + ' ' + JSON.stringify(c.body || {}).slice(0, 600));
+      return { body: { success: true } };
+    },
     join: async (c) => {
       const room = await rooms.load(c.params.id);
       if (!hub.isPresent(room.public_id, c.user.id)) throw Object.assign(new Error('Join the room first'), { status: 409, code: 'not_in_room' });
@@ -27,6 +31,8 @@ function mountVoiceRoutes(app, deps, authService, { expressLimit, createLimiter 
   const h = createVoiceHandlers(deps);
   const lim = expressLimit(createLimiter({ windowMs: 60000, max: 30 }), (req) => String(req.user.id));
   app.post('/api/webhooks/livekit', wrap(h.webhook));
+  const logLim = expressLimit(createLimiter({ windowMs: 60000, max: 40 }), (req) => String(req.user.id));
+  app.post('/api/voice/client-log', requireAuth(authService), logLim, wrap(h.clientLog));
   app.post('/api/rooms/:id/voice', requireAuth(authService), lim, wrap(h.join));
 }
 module.exports = { createVoiceHandlers, mountVoiceRoutes };
