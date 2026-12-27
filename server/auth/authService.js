@@ -122,7 +122,11 @@ function createAuthService({ store, config, smsSender = null, firebaseVerifier =
     async firebaseLogin({ idToken, displayName, country, device, deviceId }) {
       if (!firebaseVerifier) throw new AuthError('firebase_disabled', 'Firebase login is not configured', 503);
       let claims;
-      try { claims = await firebaseVerifier(String(idToken || '')); } catch (e) { console.error('[firebase] token rejected:', e.code || '', e.message); throw new AuthError('invalid_token', 'Invalid Firebase token'); }
+      try { claims = await firebaseVerifier(String(idToken || '')); } catch (e) { console.error('[firebase] token rejected:', e.code || '', e.message);
+        if (e.code === 'google_account_required') throw new AuthError('google_account_required', 'This Google account email is not verified');
+        if (e.code === 'auth/id-token-expired') throw new AuthError('token_expired', 'Google sign-in expired. Please sign in again');
+        throw new AuthError('invalid_token', 'Invalid Firebase token');
+      }
       if (!claims || !claims.uid) throw new AuthError('invalid_token', 'Invalid Firebase token');
       const email = String(claims.email || '').trim().toLowerCase();
       if (claims.email_verified !== true || !email || email.length > 320) throw new AuthError('google_account_required', 'Use a verified Google account');

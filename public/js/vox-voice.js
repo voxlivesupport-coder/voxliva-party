@@ -10,6 +10,7 @@
   var musicStream = null;   // the room's music player output (captured in the room page); mixed into what speakers send
   var lkMic = null, lkMicPending = null, lkMix = null, lkPublished = null, lkSyncing = null;
   var holder = null, lastErr = 0, restart = false;
+  var lkUnpub = null, lkFails = 0;   // unpublish in flight; consecutive publish failures
   w.VoxVoice = { onError: null };
 
   function V() { return w.VoxApi; }
@@ -53,7 +54,7 @@
   function stopLiveKitAudio(roomOverride) {
     var r = roomOverride || room, old = lkPublished; lkPublished = null;
     if (old && r && r.localParticipant && r.localParticipant.unpublishTrack) {
-      try { var p = r.localParticipant.unpublishTrack(old, false); if (p && p.catch) p.catch(function () {}); } catch (e) { /* ignore */ }
+      try { var p = r.localParticipant.unpublishTrack(old, false); if (p && p.catch) lkUnpub = p.catch(function () {}); } catch (e) { /* ignore */ }
     }
     if (lkMic) { try { lkMic.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ } lkMic = null; }
     if (lkMix) { try { lkMix.ctx.close(); } catch (e) { /* ignore */ } lkMix = null; }
@@ -83,25 +84,50 @@
       } else { fail('এই ব্রাউজারে মাইক্রোফোন সমর্থিত নয়।'); return Promise.resolve(); }
     }
 
-    lkSyncing = getMic.then(function (mic) {
+    var run = getMic.then(function (mic) {
       if (room !== r) return;
       // Plain speech goes out as the raw mic track (no AudioContext, which can stay suspended = silence).
-      var mixing = wantMusic || st.frameFx, ctx = null, dest = null, nodes = [], track = mic && mic.getAudioTracks()[0];
+      var mixing = wantMusic || st.frameFx, ctx = null, dest = null, nodes = [], track = mic && mic.getAudioTracks()[0], raw = track;
+      if (!raw && !wantMusic) return;   // microphone unavailable: nothing to publish
+      var ready = Promise.resolve();
       if (mixing) {
-        var AC = w.AudioContext || w.webkitAudioContext; if (!AC) { fail('এই ডিভাইসে অডিও মিক্সিং সমর্থিত নয়।'); return; }
+        var AC = w.AudioContext || w.webkitAudioContext; if (!AC) { fail('এই ডিভাইসে অডিও মিক্সিং সমর্থিত নয়।'); return; }
         ctx = new AC();
         var mix = buildProcessedMix(ctx, track, wantMusic ? musicStream : null, st.frameFx);
         dest = mix.dest; nodes = mix.nodes; track = mix.track;
+        if (ctx.state === 'suspended' && ctx.resume) ready = Promise.race([ctx.resume(), new Promise(function (res) { setTimeout(res, 800); })]).catch(function () {});
       }
-      var old = lkPublished; lkPublished = null;
-      if (old) { try { var un = r.localParticipant.unpublishTrack(old, false); if (un && un.catch) un.catch(function () {}); } catch (e) { /* ignore */ } }
-      if (lkMix) { try { lkMix.ctx.close(); } catch (e) { /* ignore */ } }
-      lkMix = mixing ? { ctx: ctx, dest: dest, track: track, nodes: nodes } : null;
-      return r.localParticipant.publishTrack(track, { name: 'VoxLiva Room Audio', source: (lk && lk.Track && lk.Track.Source && lk.Track.Source.Microphone) || 'microphone' }).then(function () {
-        if (room === r) { lkPublished = track; lkKey = want; } else { try { r.localParticipant.unpublishTrack(track, true); } catch (e) { /* ignore */ } }
+      return ready.then(function () {
+        // A suspended AudioContext sends silence. Without music, send the plain microphone instead.
+        if (mixing && !wantMusic && raw && ctx.state === 'suspended') { try { ctx.close(); } catch (e) { /* ignore */ } mixing = false; track = raw; }
+        var old = lkPublished; lkPublished = null;
+        if (old) { try { var un = r.localParticipant.unpublishTrack(old, false); if (un && un.catch) lkUnpub = un.catch(function () {}); } catch (e) { /* ignore */ } }
+        if (lkMix) { try { lkMix.ctx.close(); } catch (e) { /* ignore */ } }
+        lkMix = mixing ? { ctx: ctx, dest: dest, track: track, nodes: nodes } : null;
+        // Let an unpublish finish before publishing, so the two requests never overlap.
+        return Promise.resolve(lkUnpub).then(function () {
+          if (room !== r) return;
+          return r.localParticipant.publishTrack(track, { name: 'VoxLiva Room Audio', source: (lk && lk.Track && lk.Track.Source && lk.Track.Source.Microphone) || 'microphone' }).then(function () {
+            if (room === r) { lkPublished = track; lkKey = want; lkFails = 0; } else { try { r.localParticipant.unpublishTrack(track, true); } catch (e) { /* ignore */ } }
+          });
+        });
       });
-    }).catch(function (e) { if (wantMic || wantMusic) fail((e && e.message) || 'Room audio could not be published'); }).then(function () { lkSyncing = null; if (room === r && audioKey() !== want) return syncLiveKitAudio(); });   // state changed while publishing
-    return lkSyncing;
+    }).catch(function (e) {
+      if (room !== r || !(wantMic || wantMusic)) return;
+      fail((e && e.message) || 'Room audio could not be published');
+      if (++lkFails <= 3) setTimeout(function () { if (room === r) syncLiveKitAudio(); }, 2000 * lkFails);
+    }).then(function () {
+      if (lkSyncing !== run) return;   // a newer connection owns the state now
+      lkSyncing = null; if (room === r && audioKey() !== want) return syncLiveKitAudio();
+    });   // state changed while publishing
+    lkSyncing = run;
+    return run;
+  }
+  // A new LiveKit connection has published nothing, so forget everything that belonged to the old one.
+  function resetPublish() {
+    if (lkMic) { try { lkMic.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ } lkMic = null; }
+    if (lkMix) { try { lkMix.ctx.close(); } catch (e) { /* ignore */ } lkMix = null; }
+    lkPublished = null; lkKey = null; lkSyncing = null; lkMicPending = null; lkUnpub = null; lkFails = 0;
   }
   function apply() {
     if (!room) return;
@@ -112,6 +138,7 @@
     clearTimeout(retryTimer); retryTimer = null;
     var r = room; room = null;
     if (r) { stopLiveKitAudio(r); try { r.disconnect(); } catch (e) { /* ignore */ } }
+    resetPublish();
     meshStop();
     if (holder) holder.innerHTML = '';
   }
@@ -126,7 +153,9 @@
       return load().then(function (L) {
         if (st.roomId !== id) return;
         lk = L; st.canPublish = !!info.canPublish;
-        var rm = new L.Room({ adaptiveStream: true, dynacast: true, rtcConfig: { iceServers: info.iceServers || [] } });
+        var rm = new L.Room({ adaptiveStream: true, dynacast: true });
+        // An empty iceServers list would replace LiveKit Cloud's own STUN/TURN servers, so pass it only when it has entries.
+        var connectOpts = info.iceServers && info.iceServers.length ? { rtcConfig: { iceServers: info.iceServers } } : undefined;
         room = rm;
         rm.on(L.RoomEvent.TrackSubscribed, function (track) {
           if (!track || track.kind !== (L.Track && L.Track.Kind ? L.Track.Kind.Audio : 'audio')) return;
@@ -136,10 +165,10 @@
         rm.on(L.RoomEvent.Reconnecting, function () { fail('সংযোগ পুনঃস্থাপন হচ্ছে…'); });
         rm.on(L.RoomEvent.Reconnected, function () { retry = 0; apply(); });
         rm.on(L.RoomEvent.Disconnected, function () {
-          if (room !== rm) return; room = null;
+          if (room !== rm) return; room = null; resetPublish();
           if (st.roomId === id) { var wait = Math.min(15000, 1000 * Math.pow(2, retry++)); retryTimer = setTimeout(function () { start().catch(function () { /* retried */ }); }, wait); }
         });
-        return rm.connect(info.url, info.token).then(function () { retry = 0; apply(); });
+        return rm.connect(info.url, info.token, connectOpts).then(function () { retry = 0; apply(); });
       });
     }).catch(function (e) { fail((e && e.message) || 'ভয়েস সংযোগ করা যায়নি। আবার চেষ্টা করা হচ্ছে…'); if (st.roomId === id) { var wait = Math.min(15000, 1000 * Math.pow(2, retry++)); retryTimer = setTimeout(function () { start().catch(function () { /* retried */ }); }, wait); } })
       .then(done, done);

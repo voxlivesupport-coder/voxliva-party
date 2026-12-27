@@ -41,7 +41,7 @@ function startGoogleLogin(){
     else loginFlow=nativeAuth.signInWithGoogle().then(function(result){
       var token=result&&result.credential&&result.credential.idToken;
       var user=result&&result.user||{};
-      var tokenPromise=token?Promise.resolve(token):(typeof nativeAuth.getIdToken==='function'?nativeAuth.getIdToken().then(function(x){return x&&x.token}):Promise.resolve(null));
+      var tokenPromise=typeof nativeAuth.getIdToken==='function'?nativeAuth.getIdToken().then(function(x){return (x&&x.token)||token}):Promise.resolve(token);
       return tokenPromise.then(function(idToken){
         if(!idToken)throw new Error('Google did not return a Firebase ID token');
         return VoxApi.firebaseLogin(idToken,{displayName:user.displayName||'VoxLiva User',countryName:country});
@@ -69,6 +69,9 @@ function startGoogleLogin(){
     console.error('[VoxLiva Google Sign-In]',err);
     var msg=googleErrText(err);
     if(msg){vxGoogleErr(msg);toast(msg)}
+    /* Unverified email: send Firebase's verification mail to that address, so its owner can verify and sign in again. */
+    var u=!native&&err&&err.code==='google_account_required'&&window.firebase&&firebase.apps.length&&firebase.auth().currentUser;
+    if(u&&!u.emailVerified&&u.sendEmailVerification)u.sendEmailVerification().then(function(){var m='We sent a verification link to your email. Open it, then tap Choose Google account again.';vxGoogleErr(m);toast(m)}).catch(function(){vxGoogleErr('Your email is not verified. Verify it, or use another Google account.')});
   }).then(function(){googleBusy=false;btn.disabled=false;btn.innerHTML=vxGoogleLabel()});
 }
 
