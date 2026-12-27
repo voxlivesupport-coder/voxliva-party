@@ -89,7 +89,7 @@
       if (lkMic && lkMic.getAudioTracks().some(function (t) { return t.readyState === 'live'; })) getMic = Promise.resolve(lkMic);
       else if (lkMicPending) getMic = lkMicPending;
       else if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
-        lkMicPending = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false }).then(function (m) { lkMicPending = null; if (room !== r || !st.wantMic) { m.getTracks().forEach(function (t) { t.stop(); }); return null; } lkMic = m; return m; }, function (e) { lkMicPending = null; fail('মাইক্রোফোন ব্যবহারের অনুমতি পাওয়া যায়নি। অনুমতি দিন; মিউজিক মাইক্রোফোন ছাড়াও শেয়ার করা যাবে।'); return null; });
+        lkMicPending = navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false }).then(function (m) { lkMicPending = null; if (room !== r || !st.wantMic) { m.getTracks().forEach(function (t) { t.stop(); }); return null; } lkMic = m; watchMic(m); return m; }, function (e) { lkMicPending = null; fail('মাইক্রোফোন ব্যবহারের অনুমতি পাওয়া যায়নি। অনুমতি দিন; মিউজিক মাইক্রোফোন ছাড়াও শেয়ার করা যাবে।'); return null; });
         getMic = lkMicPending;
       } else { fail('এই ব্রাউজারে মাইক্রোফোন সমর্থিত নয়।'); return Promise.resolve(); }
     }
@@ -135,6 +135,24 @@
     lkSyncing = run;
     return run;
   }
+  // A phone call or another app can end the microphone track. Capture and publish a fresh one.
+  function watchMic(m) {
+    m.getAudioTracks().forEach(function (t) {
+      if (!t.addEventListener) return;
+      t.addEventListener('ended', function () {
+        if (lkMic !== m) return;
+        lkMic = null; lkKey = null; report('mic-ended');
+        setTimeout(function () { syncLiveKitAudio(); }, 1000);
+      });
+    });
+  }
+  // True while the track we believe is on air still has a LiveKit publication.
+  function stillPublished(r) {
+    var pubs = r.localParticipant && r.localParticipant.trackPublications, found = false;
+    if (!pubs || !pubs.forEach) return true;
+    pubs.forEach(function (p) { if (p.track && p.track.mediaStreamTrack === lkPublished) found = true; });
+    return found;
+  }
   // A new LiveKit connection has published nothing, so forget everything that belonged to the old one.
   function resetPublish() {
     if (lkMic) { try { lkMic.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ } lkMic = null; }
@@ -170,12 +188,28 @@
         var connectOpts = info.iceServers && info.iceServers.length ? { rtcConfig: { iceServers: info.iceServers } } : undefined;
         room = rm;
         rm.on(L.RoomEvent.TrackSubscribed, function (track) {
-          if (!track || track.kind !== (L.Track && L.Track.Kind ? L.Track.Kind.Audio : 'audio')) return;
-          var el = track.attach(); el.muted = !st.wantListen; el.autoplay = true; el.playsInline = true; el.setAttribute('playsinline',''); el.setAttribute('data-vox-remote-audio','1'); box().appendChild(el); bindUnlock(); var play = el.play && el.play(); if (play && play.catch) play.catch(function () { fail('রুমের অডিও শুনতে স্ক্রিনে একবার ট্যাপ করুন।'); });
+          if (room !== rm || !track || track.kind !== (L.Track && L.Track.Kind ? L.Track.Kind.Audio : 'audio')) return;
+          var el = track.attach(); el.muted = !st.wantListen; el.autoplay = true; el.playsInline = true; el.setAttribute('playsinline',''); el.setAttribute('data-vox-remote-audio','1'); box().appendChild(el); bindUnlock(); report('remote-audio'); var play = el.play && el.play(); if (play && play.catch) play.catch(function () { report('play-blocked'); fail('রুমের অডিও শুনতে স্ক্রিনে একবার ট্যাপ করুন।'); });
         });
         rm.on(L.RoomEvent.TrackUnsubscribed, function (track) { try { track.detach().forEach(function (e) { e.remove(); }); } catch (e) { /* ignore */ } });
         rm.on(L.RoomEvent.Reconnecting, function () { fail('সংযোগ পুনঃস্থাপন হচ্ছে…'); });
-        rm.on(L.RoomEvent.Reconnected, function () { retry = 0; apply(); });
+        rm.on(L.RoomEvent.Reconnected, function () {
+          if (room !== rm) return;
+          retry = 0; lkFails = 0;
+          if (lkPublished && !stillPublished(rm)) lkPublished = null;   // the SDK could not republish it
+          apply();
+        });
+        // The server removed our track (seat muted). Forget it, so it is published again once permission returns.
+        // During a reconnect the SDK unpublishes and republishes by itself: leave that alone.
+        if (L.RoomEvent.LocalTrackUnpublished) rm.on(L.RoomEvent.LocalTrackUnpublished, function (pub) {
+          if (room !== rm || (rm.state && rm.state !== 'connected')) return;
+          if (lkPublished && pub && pub.track && pub.track.mediaStreamTrack === lkPublished) lkPublished = null;
+        });
+        if (L.RoomEvent.ParticipantPermissionsChanged) rm.on(L.RoomEvent.ParticipantPermissionsChanged, function (_previous, participant) {
+          if (room !== rm || participant !== rm.localParticipant) return;
+          var p = participant.permissions;
+          if (p && p.canPublish) { lkFails = 0; apply(); }
+        });
         rm.on(L.RoomEvent.Disconnected, function (reason) {
           if (room === rm) report('disconnected', { reason: reason });
           if (room !== rm) return; room = null; resetPublish();
@@ -386,6 +420,8 @@
         start().catch(function () { /* start() schedules bounded exponential retry */ });
       } else if (st.roomId && !mesh && !room && !starting) {
         start().catch(function () { /* start() schedules bounded exponential retry */ });
+      } else if (room && !mesh) {
+        lkFails = 0; apply();   // publish again if earlier attempts gave up while offline or in the background
       }
     }
     w.addEventListener('online', recoverVoiceTransport);

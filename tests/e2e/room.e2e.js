@@ -15,7 +15,7 @@ const send = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'applic
 
 const FAKE_LK = `window.__lk = { connects: [], mic: [], disc: 0, attached: 0, opts: [] };
 window.LivekitClient = { Room: function (opts) { var self = this; __lk.opts.push(opts); this.h = {}; this.localParticipant = { setMicrophoneEnabled: function (v) { __lk.mic.push(v); return Promise.resolve(); }, publishTrack: function () { __lk.mic.push(true); return Promise.resolve(); }, unpublishTrack: function () { return Promise.resolve(); } };
-  this.on = function (e, f) { this.h[e] = f; return this; }; this.connect = function (url, token) { __lk.connects.push({ url: url, token: token }); return Promise.resolve(); }; this.disconnect = function () { __lk.disc++; }; },
+  this.on = function (e, f) { this.h[e] = f; return this; }; this.connect = function (url, token, o) { __lk.connects.push({ url: url, token: token, opts: o }); return Promise.resolve(); }; this.disconnect = function () { __lk.disc++; }; },
   RoomEvent: { TrackSubscribed: 'ts', TrackUnsubscribed: 'tu', Disconnected: 'dc' }, Track: { Kind: { Audio: 'audio' } } };`;
 const FAKE_IO = `(function(){
   var srv = window.__fakeSrv = { role: 'member', emits: [], handlers: {}, me: null, owner: { id: '22222222', displayName: 'Bob', photoUrl: null },
@@ -409,7 +409,7 @@ const server = http.createServer((req, res) => {
     const lk = await page.evaluate(() => window.__lk);
     assert.ok(lk.connects.length >= 2, 'expected an initial connect and a re-connect after taking a seat, got ' + lk.connects.length);
     assert.equal(lk.connects[0].url, 'wss://lk.test'); assert.match(lk.connects[0].token, /^tok1$/);
-    assert.deepEqual(lk.opts[0].rtcConfig.iceServers, [{ urls: ['stun:s.test'] }]);
+    assert.deepEqual(lk.connects[0].opts.rtcConfig.iceServers, [{ urls: ['stun:s.test'] }]);
     assert.ok(lk.mic.includes(true), 'mic was never enabled after taking a seat'); assert.equal(micBeforeSeat, 0, 'nothing is published before taking a seat');
     assert.ok(lk.disc >= 1, 'leaving must disconnect from voice');
   });

@@ -19,7 +19,7 @@ test('token is a valid HS256 JWT with room-scoped grants', () => {
   assert.deepEqual(h, { alg: 'HS256', typ: 'JWT' });
   assert.equal(s, crypto.createHmac('sha256', 'secret-secret-secret-secret-1234').update(signed).digest('base64url'));
   assert.equal(p.iss, 'APIkey'); assert.equal(p.sub, '40005'); assert.equal(p.exp - p.iat, 300); assert.ok(p.nbf <= p.iat);
-  assert.deepEqual(p.video, { room: 'room-123456', roomJoin: true, canSubscribe: true, canPublish: true, canPublishSources: ['MICROPHONE'], canPublishData: false });
+  assert.deepEqual(p.video, { room: 'room-123456', roomJoin: true, canSubscribe: true, canPublish: true, canPublishSources: ['microphone'], canPublishData: false });
   assert.equal(j.url, 'wss://lk.example.com'); assert.equal(j.expiresIn, 300);
 });
 test('listener token cannot publish; each token has a unique id', () => {

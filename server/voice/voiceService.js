@@ -82,14 +82,15 @@ function createVoiceService({ config, fetchImpl = (typeof fetch === 'function' ?
       // LiveKit room tokens are deliberately short-lived; never let an env typo create long-lived room credentials.
       const requestedTtl = Number(v.tokenTtlSeconds) || 300;
       const ttl = Math.min(600, Math.max(60, Math.floor(requestedTtl)));
+      // LiveKit matches token source names case-sensitively: 'MICROPHONE' is silently refused and publishTrack times out.
       const token = accessToken({ identity: user.public_id, name: user.display_name, ttl,
-        grants: { room: roomName(publicRoomId), roomJoin: true, canSubscribe: true, canPublish: !!canPublish, canPublishSources: canPublish ? ['MICROPHONE'] : [], canPublishData: false } });
+        grants: { room: roomName(publicRoomId), roomJoin: true, canSubscribe: true, canPublish: !!canPublish, canPublishSources: canPublish ? ['microphone'] : [], canPublishData: false } });
       return { mode: 'livekit', url: v.livekitUrl, token, canPublish: !!canPublish, expiresIn: ttl, iceServers: iceServers(user.public_id) };
     },
     roomService,
     // Revoke publishing immediately for a connected participant. Seat state remains authoritative in PostgreSQL.
     async setPublish(publicRoomId, identity, canPublish) {
-      return roomService('UpdateParticipant', publicRoomId, { identity, permission: { can_subscribe: true, can_publish: !!canPublish, can_publish_data: false } });
+      return roomService('UpdateParticipant', publicRoomId, { identity, permission: { can_subscribe: true, can_publish: !!canPublish, can_publish_sources: canPublish ? ['MICROPHONE'] : [], can_publish_data: false } });
     },
     // Remove a kicked/room-banned participant from the SFU, not merely from the Socket.IO room.
     async removeParticipant(publicRoomId, identity) {
