@@ -123,19 +123,21 @@ function createAuthService({ store, config, smsSender = null, firebaseVerifier =
       if (!firebaseVerifier) throw new AuthError('firebase_disabled', 'Firebase login is not configured', 503);
       let claims;
       try { claims = await firebaseVerifier(String(idToken || '')); } catch (e) { console.error('[firebase] token rejected:', e.code || '', e.message);
-        if (e.code === 'google_account_required') throw new AuthError('google_account_required', 'This Google account email is not verified');
+        if (e.code === 'google_account_required') throw new AuthError('google_account_required', 'Please sign in with a Google account');
         if (e.code === 'auth/id-token-expired') throw new AuthError('token_expired', 'Google sign-in expired. Please sign in again');
         throw new AuthError('invalid_token', 'Invalid Firebase token');
       }
       if (!claims || !claims.uid) throw new AuthError('invalid_token', 'Invalid Firebase token');
-      const email = String(claims.email || '').trim().toLowerCase();
-      if (claims.email_verified !== true || !email || email.length > 320) throw new AuthError('google_account_required', 'Use a verified Google account');
+      // Only a verified email may be stored, matched or used for linking. Without one the account is found or created by Firebase UID alone.
+      let email = claims.email_verified === true ? String(claims.email || '').trim().toLowerCase() : '';
+      if (!email || email.length > 320) email = null;
       let user = await store.findByFirebaseUid(claims.uid);
-      if (user && typeof store.findByEmail === 'function') {
+      // An account without a stored email (created while unverified) claims nothing, so it must stay reachable by its own UID.
+      if (user && user.email && email && typeof store.findByEmail === 'function') {
         const emailOwner = await store.findByEmail(email);
         if (emailOwner && String(emailOwner.id) !== String(user.id)) throw new AuthError('google_account_conflict', 'This email is already linked to another VoxLiva account', 409);
       }
-      if (!user && typeof store.findByEmail === 'function') {
+      if (!user && email && typeof store.findByEmail === 'function') {
         const emailUser = await store.findByEmail(email);
         if (emailUser) {
           if (emailUser.firebase_uid && emailUser.firebase_uid !== claims.uid) throw new AuthError('google_account_conflict', 'This email is already linked to another Google account', 409);
@@ -153,10 +155,10 @@ function createAuthService({ store, config, smsSender = null, firebaseVerifier =
       if (!user) {
         try { user = await createAccount({ firebaseUid: claims.uid, email, displayName: v.displayName(displayName || claims.name || 'User'), countryCode: v.country(country), role: 'user', deviceId }); }
         catch (e) {
-          // Simultaneous first login: resolve only to the account with this exact Firebase UID or verified email.
+          // Simultaneous first login: resolve only to the account with this exact Firebase UID or (if verified) email.
           if (e && e.code === 'conflict' && (e.field === 'firebase_uid' || e.field === 'email')) {
             user = await store.findByFirebaseUid(claims.uid);
-            if (!user && typeof store.findByEmail === 'function') {
+            if (!user && email && typeof store.findByEmail === 'function') {
               const byEmail = await store.findByEmail(email);
               if (byEmail && !byEmail.firebase_uid) user = await store.linkFirebase(byEmail.id, claims.uid);
               else if (byEmail && byEmail.firebase_uid === claims.uid) user = byEmail;

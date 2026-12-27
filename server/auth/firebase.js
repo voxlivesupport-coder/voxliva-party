@@ -23,11 +23,13 @@ function createFirebaseVerifier(config, injectedAdmin = null) {
         const err = new Error('Firebase token belongs to a different project'); err.code = 'firebase_project_mismatch'; throw err;
       }
       const provider = d.firebase && d.firebase.sign_in_provider;
-      if (provider !== 'google.com' || d.email_verified !== true || !d.email) {
-        const err = new Error('A verified Google account is required'); err.code = 'google_account_required'; throw err;
+      if (provider !== 'google.com') {
+        const err = new Error('A Google sign-in is required'); err.code = 'google_account_required'; throw err;
       }
       if (!d.uid || typeof d.uid !== 'string' || d.uid.length > 128) throw new Error('Invalid Firebase UID');
-      return { uid: d.uid, email: d.email.trim().toLowerCase(), email_verified: true, phone_number: d.phone_number || null,
+      // Identity is the Firebase UID. Email verification is a separate trust attribute: an unverified address is never passed on.
+      const email = d.email_verified === true ? String(d.email || '').trim().toLowerCase() : '';
+      return { uid: d.uid, email: email || null, email_verified: !!email, phone_number: d.phone_number || null,
         name: d.name || null, picture: d.picture || null };
     };
   } catch (e) { console.error('[firebase] init failed:', e.message); return null; }

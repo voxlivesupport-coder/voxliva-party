@@ -235,3 +235,60 @@ test('Google email linking never switches to a different account when the Fireba
   assert.equal(emailAccount.firebase_uid, null);
   assert.equal(uidAccount.firebase_uid, 'fb-owned');
 });
+
+// ---------- unverified Google email: identity is the Firebase UID only ----------
+const unverified = (uid, email) => async () => ({ uid, email, email_verified: false, name: 'Unverified' });
+
+test('unverified Google claim creates a UID-only account once; the email is neither stored nor claimed', async () => {
+  const { svc, store } = setup({ firebase: unverified('fb-u1', 'new@example.com') });
+  const a = await svc.firebaseLogin({ idToken: 't' });
+  const b = await svc.firebaseLogin({ idToken: 't' });
+  assert.equal(a.user.id, b.user.id);
+  assert.equal(store._users.length, 1);
+  assert.equal(store._users[0].email, null);
+  assert.equal(store._users[0].firebase_uid, 'fb-u1');
+});
+
+test('unverified email never links to or changes an existing account', async () => {
+  const { svc, store } = setup({ firebase: unverified('fb-attacker', 'victim@example.com') });
+  const victim = await store.createUser({ publicId: '12345678', displayName: 'Victim', email: 'victim@example.com' });
+  const login = await svc.firebaseLogin({ idToken: 't' });
+  assert.notEqual(login.user.id, victim.public_id);
+  assert.equal(victim.firebase_uid, null);
+  assert.equal(victim.email, 'victim@example.com');
+});
+
+test('returning UID user signs in while unverified and keeps account data and existing sessions', async () => {
+  const { svc, store } = setup({ firebase: unverified('fb-old', 'someone-else@example.com') });
+  const owner = await store.createUser({ publicId: '12345678', displayName: 'Other', email: 'someone-else@example.com' });
+  const mine = await store.createUser({ publicId: '12345679', displayName: 'Mine', email: 'mine@example.com', firebaseUid: 'fb-old' });
+  const first = await svc.firebaseLogin({ idToken: 't', displayName: 'Changed' });
+  const second = await svc.firebaseLogin({ idToken: 't' });
+  assert.equal(first.user.id, mine.public_id); assert.equal(second.user.id, mine.public_id);
+  assert.equal(mine.email, 'mine@example.com'); assert.equal(mine.display_name, 'Mine');
+  assert.equal(owner.firebase_uid, null);
+  assert.ok(await svc.authenticate(first.accessToken));
+});
+
+test('UID-only account stays reachable after its email becomes verified, even if another account holds that email', async () => {
+  let verified = false;
+  const { svc, store } = setup({ firebase: async () => ({ uid: 'fb-late', email: 'taken@example.com', email_verified: verified }) });
+  const holder = await store.createUser({ publicId: '12345678', displayName: 'Holder', email: 'taken@example.com' });
+  const a = await svc.firebaseLogin({ idToken: 't' });
+  verified = true;
+  const b = await svc.firebaseLogin({ idToken: 't' });
+  assert.equal(a.user.id, b.user.id);
+  assert.equal(holder.firebase_uid, null);
+  assert.equal(store._users.find((u) => u.firebase_uid === 'fb-late').email, null);
+});
+
+test('wrong provider and wrong project are rejected end to end without creating an account', async () => {
+  const { createFirebaseVerifier } = require('../server/auth/firebase');
+  const good = { uid: 'u', aud: 'p', iss: 'https://securetoken.google.com/p', firebase: { sign_in_provider: 'google.com' }, email: 'a@example.com', email_verified: false };
+  for (const [claims, code] of [[{ ...good, firebase: { sign_in_provider: 'password' } }, 'google_account_required'], [{ ...good, aud: 'x' }, 'invalid_token'], [{ ...good, iss: 'https://accounts.google.com' }, 'invalid_token']]) {
+    const verify = createFirebaseVerifier({ firebaseJson: '{"project_id":"p"}', firebaseProjectId: 'p' }, { apps: [], auth: () => ({ verifyIdToken: async () => claims }) });
+    const { svc, store } = setup({ firebase: verify });
+    await assert.rejects(svc.firebaseLogin({ idToken: 't' }), (e) => e.code === code);
+    assert.equal(store._users.length, 0);
+  }
+});

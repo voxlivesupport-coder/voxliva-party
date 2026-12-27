@@ -68,11 +68,12 @@ test('firebase: two simultaneous first sign-ins of the same Google account creat
   assert.equal(a.user.id, b.user.id, 'same account');
   assert.equal(store._users.filter((u) => u.firebase_uid === 'g-race').length, 1, 'no duplicate account');
 });
-test('firebase: unverified email and invalid tokens are rejected, no account is created', async () => {
+test('firebase: invalid tokens create no account; an unverified email is never stored', async () => {
   const { svc, store } = authSetup({ firebase: async (t) => { if (t === 'bad') throw new Error('x'); return { uid: 'u1', email: 'a@b.c', email_verified: false }; } });
   await assert.rejects(svc.firebaseLogin({ idToken: 'bad' }), (e) => e.code === 'invalid_token');
-  await assert.rejects(svc.firebaseLogin({ idToken: 'ok' }), (e) => e.code === 'google_account_required');
   assert.equal(store._users.length, 0);
+  await svc.firebaseLogin({ idToken: 'ok' });
+  assert.equal(store._users[0].email, null);
 });
 
 // ---------- error mapping ----------

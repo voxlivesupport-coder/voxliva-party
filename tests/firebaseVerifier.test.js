@@ -10,18 +10,27 @@ function fakeAdmin(claims, error) {
 const cfg = { firebaseJson: '{"project_id":"voxliva-test"}', firebaseBase64: '', firebaseProjectId: 'voxliva-test' };
 const valid = { uid: 'uid-1', aud: 'voxliva-test', iss: 'https://securetoken.google.com/voxliva-test', firebase: { sign_in_provider: 'google.com' }, email: 'A@EXAMPLE.COM', email_verified: true };
 
-test('Firebase verifier enforces configured project, Google provider, verified email and revoked-token check', async () => {
+test('Firebase verifier enforces configured project, Google provider and revoked-token check', async () => {
   const admin = fakeAdmin(valid); const verify = createFirebaseVerifier(cfg, admin);
   assert.deepEqual(await verify('id-token'), { uid: 'uid-1', email: 'a@example.com', email_verified: true, phone_number: null, name: null, picture: null });
   assert.deepEqual(admin.calls, [['id-token', true]]);
 });
 
-test('Firebase verifier rejects wrong audience, wrong issuer, unverified email and non-Google provider', async () => {
+test('Firebase verifier accepts an unverified Google claim without passing its email on', async () => {
+  for (const email_verified of [false, undefined, 'true']) {
+    const r = await createFirebaseVerifier(cfg, fakeAdmin({ ...valid, email_verified }))('token');
+    assert.equal(r.uid, 'uid-1'); assert.equal(r.email, null); assert.equal(r.email_verified, false);
+  }
+});
+
+test('Firebase verifier rejects wrong audience, wrong issuer and non-Google provider, verified or not', async () => {
   for (const claims of [
     { ...valid, aud: 'other' },
     { ...valid, iss: 'https://securetoken.google.com/other' },
-    { ...valid, email_verified: false },
-    { ...valid, firebase: { sign_in_provider: 'password' } }
+    { ...valid, email_verified: false, aud: 'other' },
+    { ...valid, firebase: { sign_in_provider: 'password' } },
+    { ...valid, email_verified: false, firebase: { sign_in_provider: 'password' } },
+    { ...valid, firebase: undefined }
   ]) {
     await assert.rejects(createFirebaseVerifier(cfg, fakeAdmin(claims))('token'));
   }

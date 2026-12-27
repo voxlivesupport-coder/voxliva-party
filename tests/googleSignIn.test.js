@@ -10,7 +10,8 @@ test('Google sign-in client uses native Capacitor auth on Android and sends its 
   assert.match(src, /isNativePlatform\(\)/);
   assert.match(src, /FirebaseAuthentication/);
   assert.match(src, /signInWithGoogle\(\)/);
-  assert.match(src, /credential\.idToken/);
+  assert.match(src, /getIdToken\(\{forceRefresh:true\}\)/);
+  assert.doesNotMatch(src, /=result&&result\.credential/, 'the Google OAuth token is never sent as a Firebase ID token');
   assert.match(src, /VoxApi\.firebaseLogin\(idToken/);
   assert.doesNotMatch(src, /AIzaSy[A-Za-z0-9_-]{20,}/);
 });

@@ -8,7 +8,7 @@ Set the same Firebase project ID for Admin and Web config:
 - `FIREBASE_SERVICE_ACCOUNT_JSON` or `FIREBASE_SERVICE_ACCOUNT_BASE64` (Admin SDK credentials; keep secret)
 - `FIREBASE_WEB_API_KEY`, `FIREBASE_WEB_AUTH_DOMAIN`, `FIREBASE_WEB_PROJECT_ID`, `FIREBASE_WEB_STORAGE_BUCKET`, `FIREBASE_WEB_MESSAGING_SENDER_ID`, `FIREBASE_WEB_APP_ID` (public web app config)
 
-The web config is served from `GET /api/config/firebase` with `Cache-Control: no-store`; it is not embedded in the HTML. The server refuses mismatched Admin/Web project IDs. Firebase ID tokens are verified by firebase-admin with revocation checking and explicit `aud`/`iss`, Google provider and verified-email checks.
+The web config is served from `GET /api/config/firebase` with `Cache-Control: no-store`; it is not embedded in the HTML. The server refuses mismatched Admin/Web project IDs. Firebase ID tokens are verified by firebase-admin with revocation checking and explicit `aud`/`iss`, Google provider checks. An unverified email does not block sign-in (the account is keyed by Firebase UID), but it is never stored or used for linking.
 
 ## Firebase Console clicks
 
@@ -43,4 +43,4 @@ A verified Google email already stored on a VoxLiva account is linked to the Goo
 
 ## Verification labels
 
-Mocked Admin SDK tests verify project binding, token revocation checks, Google provider, verified email, email linking, duplicate UID rejection and banned-user rejection. This does not verify the owner's Firebase project or native Android account picker. Those remain **IMPLEMENTED, NOT VERIFIED** until configured and run on a real device.
+Mocked Admin SDK tests verify project binding, token revocation checks, Google provider, unverified-email handling, verified-email linking, duplicate UID rejection and banned-user rejection. This does not verify the owner's Firebase project or native Android account picker. Those remain **IMPLEMENTED, NOT VERIFIED** until configured and run on a real device.

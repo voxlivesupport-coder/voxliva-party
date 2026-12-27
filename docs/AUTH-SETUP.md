@@ -13,7 +13,7 @@ Sign-in methods:
 
 Firebase Admin credentials are accepted through `FIREBASE_SERVICE_ACCOUNT_JSON`, `FIREBASE_SERVICE_ACCOUNT_BASE64`, `FIREBASE_CLIENT_EMAIL` + `FIREBASE_PRIVATE_KEY`, or `GOOGLE_APPLICATION_CREDENTIALS`. `FIREBASE_PROJECT_ID` must match the service account and `FIREBASE_WEB_PROJECT_ID`. Public web config is read from environment variables and served by the backend; no project API key or project ID is hardcoded in the Google client.
 
-For the full Firebase Console and Android SHA-1/SHA-256 setup, follow [`FIREBASE-GOOGLE-SETUP.md`](FIREBASE-GOOGLE-SETUP.md). The backend verifies ID tokens with revocation checking, explicit audience/issuer checks, Google provider and verified-email checks. It links a verified email to an existing account only when that email is not bound to another Firebase UID, rejects duplicate identity conflicts, blocks banned users and writes successful login activity to `audit_log`.
+For the full Firebase Console and Android SHA-1/SHA-256 setup, follow [`FIREBASE-GOOGLE-SETUP.md`](FIREBASE-GOOGLE-SETUP.md). The backend verifies ID tokens with revocation checking, explicit audience/issuer checks and a Google provider check. Identity is the Firebase UID. An unverified email does not block sign-in, but it is never stored, matched or used for linking. It links a verified email to an existing account only when that email is not bound to another Firebase UID, rejects duplicate identity conflicts, blocks banned users and writes successful login activity to `audit_log`.
 
 **Verification:** mocked Firebase Admin tests pass. Real Firebase project configuration, native Google account picker, SHA fingerprints and real-device login are `IMPLEMENTED, NOT VERIFIED`.
 
