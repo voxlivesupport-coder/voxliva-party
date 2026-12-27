@@ -9,6 +9,8 @@ function createMemoryWalletStore({ users = [], gifts = [] } = {}) {
   const api = () => ({
     async lockWallets(ids) { const out = {}; for (const id of [...new Set(ids.map(Number))].sort((a, b) => a - b)) { if (!st.wallets.has(id)) st.wallets.set(id, { diamonds: 0, beans: 0 }); const w = st.wallets.get(id); out[id] = { diamonds: w.diamonds, beans: w.beans }; } return out; },
     async hasLedgerKey(u, c, k) { return st.ledger.some((l) => l.user_id === u && l.currency === c && l.idempotency_key === k); },
+    async hasLedgerKeys(pairs, c) { return pairs.filter((p) => st.ledger.some((l) => l.user_id === p.userId && l.currency === c && l.idempotency_key === p.key)).map((p) => `${p.userId}:${p.key}`); },
+    async getLedgerEntry(u, c, k) { const l = st.ledger.find((x) => x.user_id === u && x.currency === c && x.idempotency_key === k); return l ? { delta: l.delta } : null; },
     async applyDelta(o) { st.wallets.get(o.userId)[o.currency] = o.balanceAfter; st.ledger.push({ id: st.seq++, user_id: o.userId, currency: o.currency, delta: o.delta, balance_after: o.balanceAfter, kind: o.kind, ref_id: o.refId || null, idempotency_key: o.idempotencyKey || null, meta: o.meta || {}, created_at: new Date() }); },
     async getGift(id) { return st.gifts.get(id) || null; },
     async getUser(id) { return st.users.get(id) || null; },
@@ -16,6 +18,7 @@ function createMemoryWalletStore({ users = [], gifts = [] } = {}) {
     async insertGiftTx(o) { const id = 'gtx' + st.seq++; st.giftTx.push({ id, gift_id: o.giftId, sender_id: o.senderId, receiver_id: o.receiverId, room_id: o.roomId, quantity: o.quantity, diamonds_spent: o.diamondsSpent, beans_awarded: o.beansAwarded, idempotency_key: o.idempotencyKey, created_at: new Date() }); return id; },
     async addStats(u, g, r) { const o = st.stats.get(u) || { gifted: 0, received: 0 }; st.stats.set(u, { gifted: o.gifted + g, received: o.received + r }); },
     async getKv(k) { return st.kv.has(k) ? JSON.parse(JSON.stringify(st.kv.get(k))) : null; },
+    async lockKv(k) { return st.kv.has(k) ? JSON.parse(JSON.stringify(st.kv.get(k))) : null; },
     async setKv(k, v) { st.kv.set(k, JSON.parse(JSON.stringify(v))); },
     async countLedger(u, kind, sinceIso) { return st.ledger.filter((l) => l.user_id === u && l.kind === kind && l.created_at >= new Date(sinceIso)).length; },
     async insertLuckyBag(o) { const id = 'bag' + st.seq++; st.bags.push({ id, ...o }); return id; },

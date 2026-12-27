@@ -71,3 +71,26 @@ test('concurrent bets from one user never overdraw', async () => {
   const r = await Promise.allSettled(Array.from({ length: 5 }, (_, i) => s.tp.bet(1, 'C', 500000, 'bet-key-003' + i)));
   assert.equal(r.filter((x) => x.status === 'fulfilled').length, 2); assert.equal(await bal(s, 1), 0);
 });
+
+test('a lost bet response can be replayed after betting closes without a second debit', async () => {
+  const s = setup({ dealFn: fixedDeal }); s.store.seed(1, { diamonds: 1000000 }); await s.tp.start();
+  await s.tp.bet(1, 'A', 100000, 'bet-retry-closed-01');
+  s.clock.t += 20000; await s.tp._closeRound();
+  const replay = await s.tp.bet(1, 'A', 100000, 'bet-retry-closed-01');
+  assert.equal(replay.phase, 'result');
+  assert.equal(await bal(s, 1), 1000000 - 100000 + 290000);
+  assert.equal(s.store._state().ledger.filter((x) => x.kind === 'teenpatti_bet').length, 1);
+});
+
+test('two instances create and settle one Teen Patti round, with persisted reconnect state', async () => {
+  const s = setup({ dealFn: fixedDeal }); s.store.seed(1, { diamonds: 1000000 });
+  const timers2 = { setTimeout: () => ({}), clearTimeout() {} };
+  const tp2 = TP.createTeenPatti({ wallet: s.wallet, store: s.store, now: () => s.clock.t, timers: timers2, dealFn: fixedDeal, logger: { error() {} } });
+  await Promise.all([s.tp.start(), tp2.start()]);
+  assert.equal(s.tp._round().id, tp2._round().id);
+  await s.tp.bet(1, 'A', 100000, 'bet-instance-key-01');
+  s.clock.t += 20000; await Promise.all([s.tp._closeRound(), tp2._closeRound()]);
+  assert.equal(await bal(s, 1), 1000000 - 100000 + 290000);
+  assert.equal(s.store._state().ledger.filter((x) => x.kind === 'teenpatti_win').length, 1);
+  assert.equal((await tp2.view(1)).phase, 'result');
+});

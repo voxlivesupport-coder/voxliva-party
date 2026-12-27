@@ -21,7 +21,16 @@ function getPool() {
 // Runs fn(client) inside a transaction; retries on serialization/deadlock errors.
 async function withTx(fn, { retries = 3 } = {}) {
   for (let attempt = 0; ; attempt++) {
-    const client = await getPool().connect();
+    let client;
+    try { client = await getPool().connect(); }
+    catch (e) {
+      // Acquisition failures happen before BEGIN, so bounded retries cannot replay a transaction.
+      if (['53300', '57P03', 'ETIMEDOUT', 'ECONNRESET', 'ECONNREFUSED'].includes(e && e.code) && attempt < retries) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(25 * (2 ** attempt), 250)));
+        continue;
+      }
+      throw e;
+    }
     try {
       await client.query('BEGIN');
       const out = await fn(client);

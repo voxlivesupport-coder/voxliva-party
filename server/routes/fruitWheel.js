@@ -11,8 +11,8 @@ function mountFruitWheelRoutes(app, { fruitWheel }, authService, { expressLimit,
   app.post('/api/games/fruitwheel/bet', auth, betLim, wrap(async (c) => ({ body: Array.isArray(c.body.bets)
     ? await fruitWheel.betMany(c.user.id, c.body.bets, c.body.roundId)
     : await fruitWheel.bet(c.user.id, c.body.food, Number(c.body.chip), c.body.idempotencyKey) })));
-  app.post('/api/games/fruitwheel/leave', auth, lim, wrap(async (c) => ({ body: await fruitWheel.leave(c.user.id) })));
-  app.post('/api/games/fruitwheel/undo', auth, lim, wrap(async (c) => ({ body: await fruitWheel.undo(c.user.id) })));
+  app.post('/api/games/fruitwheel/leave', auth, lim, wrap(async (c) => ({ body: await fruitWheel.leave(c.user.id, c.body.idempotencyKey, c.body.roundId) })));
+  app.post('/api/games/fruitwheel/undo', auth, lim, wrap(async (c) => ({ body: await fruitWheel.undo(c.user.id, c.body.idempotencyKey, c.body.roundId) })));
   app.get('/api/games/fruitwheel/leaderboard', auth, wrap(async (c) => ({ body: await fruitWheel.leaderboard(c.user.id, c.query.period) })));
   app.get('/api/games/fruitwheel/records', auth, wrap(async (c) => ({ body: await fruitWheel.records(c.user.id, c.query.scope) })));
 }

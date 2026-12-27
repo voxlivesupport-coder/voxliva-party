@@ -28,7 +28,7 @@ test('bet debits Diamonds, invalid chip blocked, idempotent retry does not doubl
 test('server-selected winner pays multiplier once; same round is not settled twice', async () => {
   const s=setup(7);s.store.seed(1,{diamonds:1000000});s.store.seed(2,{diamonds:1000000});await s.fw.start();
   await s.fw.bet(1,7,10000,'fw-key-0011');await s.fw.bet(1,0,10000,'fw-key-0012');await s.fw.bet(2,0,10000,'fw-key-0013');
-  s.clock.t+=30000;await s.fw._closeRound();
+  s.clock.t+=31500;await s.fw._closeRound();
   assert.equal(await bal(s,1),1430000);assert.equal(await bal(s,2),990000);
   const event=s.events.find(([e])=>e==='fruitwheel:result')[1];assert.equal(event.winner,7);assert.equal(event.multiplier,45);assert.deepEqual(event.winners,[{userId:1,payout:450000}]);
   await s.fw._closeRound();assert.equal(await bal(s,1),1430000);
@@ -40,19 +40,23 @@ test('30-second betting deadline is enforced by the server', async()=>{
 });
 test('cancel refunds all open bets and never refunds after betting closes',async()=>{
   const s=setup();s.store.seed(1,{diamonds:1000000});await s.fw.start();
+  const roundId=s.fw._round().id;
   await s.fw.bet(1,2,50000,'fw-key-0031');await s.fw.bet(1,3,10000,'fw-key-0032');
-  assert.deepEqual(await s.fw.leave(1),{refunded:60000});assert.equal(await bal(s,1),1000000);
-  assert.deepEqual(await s.fw.leave(1),{refunded:0});
-  await s.fw.bet(1,7,10000,'fw-key-0033');s.clock.t+=30000;await s.fw._closeRound();
-  assert.deepEqual(await s.fw.leave(1),{refunded:0});
+  assert.deepEqual(await s.fw.leave(1,'fw-leave-0031',roundId),{refunded:60000});assert.equal(await bal(s,1),1000000);
+  assert.deepEqual(await s.fw.leave(1,'fw-leave-0032',roundId),{refunded:0});
+  await s.fw.bet(1,7,10000,'fw-key-0033');
+  assert.deepEqual(await s.fw.leave(1,'fw-leave-0032',roundId),{refunded:0});
+  s.clock.t+=31500;await s.fw._closeRound();
+  await assert.rejects(s.fw.leave(1,'fw-leave-0033',roundId),code('betting_closed'));
 });
 
 test('undo refunds only the latest chip on the server and leaves earlier bets intact', async () => {
   const s=setup(); s.store.seed(1,{diamonds:100000}); await s.fw.start();
+  const roundId=s.fw._round().id;
   await s.fw.bet(1,0,10000,'fw-undo-key-001'); await s.fw.bet(1,1,5000,'fw-undo-key-002');
   assert.equal(await bal(s,1),85000);
-  const undone=await s.fw.undo(1); assert.equal(undone.refunded,5000); assert.equal(undone.myBets[0],10000); assert.equal(undone.myBets[1],0); assert.equal(await bal(s,1),90000);
-  const cleared=await s.fw.leave(1); assert.equal(cleared.refunded,10000); assert.equal(await bal(s,1),100000);
+  const undone=await s.fw.undo(1,'fw-undo-key-003',roundId); assert.equal(undone.refunded,5000); assert.equal(undone.myBets[0],10000); assert.equal(undone.myBets[1],0); assert.equal(await bal(s,1),90000);
+  const cleared=await s.fw.leave(1,'fw-leave-key-003',roundId); assert.equal(cleared.refunded,10000); assert.equal(await bal(s,1),100000);
 });
 
 test('shared ranking and records come from server ledger, not local/demo names',async()=>{
@@ -76,7 +80,7 @@ test('round result carries the real top 3 winners (name, photo, Diamond payout),
   await fw.bet(3,7,10000,'fw-key-1003');     // 450K
   await fw.bet(4,7,10000,'fw-key-1004');     // 450K (ties with 3 but is 4th -> not shown)
   await fw.bet(4,0,10000,'fw-key-1005');     // a losing bet for someone else
-  clock.t += 30000; await fw._closeRound();
+  clock.t += 31500; await fw._closeRound();
   const v = await fw.view(2);
   assert.deepEqual(v.top3.map((x) => [x.rank, x.name, x.payout, x.isMe]), [[1,'Player 1',4500000,false],[2,'Player 2',2250000,true],[3,'Player 3',450000,false]]);
   assert.equal(v.top3[0].photoUrl, '/uploads/'+'a'.repeat(32)+'.jpg'); assert.equal(v.top3[1].photoUrl, null);
@@ -89,7 +93,7 @@ test('no eligible winner -> empty top3 (no fabricated entries); fewer than 3 win
   const fw = FW.createFruitWheel({ wallet, store, now: () => clock.t, timers: { setTimeout: () => ({}), clearTimeout() {} }, pickFn: () => 7, logger: { error() {} } });
   store.seed(1, { diamonds: 10000000 }); store.seed(2, { diamonds: 10000000 });
   await fw.start(); assert.deepEqual((await fw.view(1)).top3, []);
-  await fw.bet(1,0,1000,'fw-key-2001'); clock.t += 30000; await fw._closeRound();     // food 7 wins, nobody bet on it
+  await fw.bet(1,0,1000,'fw-key-2001'); clock.t += 31500; await fw._closeRound();     // food 7 wins, nobody bet on it
   let v = await fw.view(1); assert.equal(v.phase, 'result'); assert.deepEqual(v.top3, []); assert.equal(v.winnerCount, 0);
   await fw.start(); // (timers are stubbed) -> next round is created by the scheduler in production; here start a fresh one manually
 });
@@ -102,6 +106,8 @@ test('Greedy Food Wheel visual order maps to the established server food ledger 
   assert.ok(game.includes('const wheelOrder = ["roast-chicken", "apple", "lemon", "strawberry", "mango", "fish", "burger", "pizza"]'));
   assert.ok(game.includes('const uiToServer = [7, 0, 3, 2, 1, 4, 5, 6]'));
   assert.ok(game.includes('const serverToUi = [1, 4, 3, 2, 5, 6, 7, 0]'));
+  assert.ok(game.includes("body: { idempotencyKey: request.key, roundId: serverRoundId }"));
+  assert.ok(game.includes('localStorage.getItem(storageKey)'));
 });
 
 test('rapid taps in one request are all accepted; only unaffordable or old-round chips are rejected', async () => {
@@ -116,7 +122,7 @@ test('rapid taps in one request are all accepted; only unaffordable or old-round
 test('game records group one round with foods, winner, win and balance before -> after', async () => {
   const s = setup(7); s.store.seed(1, { diamonds: 100000 }); await s.fw.start();
   await s.fw.bet(1, 7, 1000, 'fw-rec-0001'); await s.fw.bet(1, 7, 1000, 'fw-rec-0002'); await s.fw.bet(1, 0, 5000, 'fw-rec-0003');
-  s.clock.t += 30000; await s.fw._closeRound();
+  s.clock.t += 31500; await s.fw._closeRound();
   const [r] = (await s.fw.records(1)).rounds;
   assert.equal(r.bets[7], 2000); assert.equal(r.bets[0], 5000); assert.equal(r.winner, 7);
   assert.equal(r.win, 90000); assert.equal(r.before, 100000); assert.equal(r.after, 183000);
@@ -138,7 +144,7 @@ test('Fruit Mix round (code 8): payout = chips x multiplier of ALL four fruits a
   assert.equal(await bal(s, 1), 960000);
   await s.fw.bet(2, 7, 10000, 'fw-mixf-0101');   // chicken only: loses on a Fruit Mix
   await s.fw.bet(3, 0, 10000, 'fw-mixf-0201');   // apple only: wins just apple x5
-  s.clock.t += 30000; await s.fw._closeRound();
+  s.clock.t += 31500; await s.fw._closeRound();
   assert.equal(await bal(s, 1), 960000 + 4 * 10000 * 5);
   assert.equal(await bal(s, 2), 990000); assert.equal(await bal(s, 3), 990000 + 50000);
   const ev = s.events.find(([e]) => e === 'fruitwheel:result')[1];
@@ -151,7 +157,7 @@ test('Pizza Mix round (code 9): fish x10 + burger x15 + pizza x25 + chicken x45 
   const s = setup(9); s.store.seed(1, { diamonds: 1000000 }); s.store.seed(2, { diamonds: 1000000 }); await s.fw.start();
   await s.fw.betMany(1, [4, 5, 6, 7].map((f, i) => ({ food: f, chip: 5000, idempotencyKey: 'fw-mixp-000' + i, grp: 'g-pizza-1' })));
   await s.fw.bet(2, 0, 50000, 'fw-mixp-0101');
-  s.clock.t += 30000; await s.fw._closeRound();
+  s.clock.t += 31500; await s.fw._closeRound();
   assert.equal(await bal(s, 1), 1000000 - 20000 + 5000 * (10 + 15 + 25 + 45));
   assert.equal(await bal(s, 2), 950000);
   assert.equal((await s.fw.view(1)).mix, 'pizza');
@@ -159,12 +165,13 @@ test('Pizza Mix round (code 9): fish x10 + burger x15 + pizza x25 + chicken x45 
 
 test('Undo takes back a whole Fruit/Pizza tap (all four chips) but only the last single chip otherwise', async () => {
   const s = setup(); s.store.seed(1, { diamonds: 1000000 }); await s.fw.start();
+  const roundId=s.fw._round().id;
   await s.fw.bet(1, 7, 5000, 'fw-undo-mix-001');
   await s.fw.betMany(1, [0, 1, 2, 3].map((f, i) => ({ food: f, chip: 10000, idempotencyKey: 'fw-undo-mix-1' + i, grp: 'g-1' })));
   assert.equal(await bal(s, 1), 1000000 - 5000 - 40000);
-  const u = await s.fw.undo(1); assert.equal(u.refunded, 40000); assert.deepEqual(u.myBets.slice(0, 4), [0, 0, 0, 0]); assert.equal(u.myBets[7], 5000);
+  const u = await s.fw.undo(1,'fw-undo-mix-group',roundId); assert.equal(u.refunded, 40000); assert.deepEqual(u.myBets.slice(0, 4), [0, 0, 0, 0]); assert.equal(u.myBets[7], 5000);
   assert.equal(await bal(s, 1), 995000);
-  assert.equal((await s.fw.undo(1)).refunded, 5000);
+  assert.equal((await s.fw.undo(1,'fw-undo-mix-single',roundId)).refunded, 5000);
 });
 
 test('mix odds: rare, the normal draw is unchanged below them, and every kind of bet keeps a house edge', () => {
@@ -212,4 +219,98 @@ test('a failed settlement is retried instead of leaving the round stuck', async 
   clock.t+=31500;const run=async()=>{due.shift()();await new Promise(r=>setImmediate(r));await new Promise(r=>setImmediate(r));};
   await run();assert.equal((await fw.view(1)).phase,'settling');
   await run();assert.equal((await fw.view(1)).phase,'result');assert.equal((await store.getBalance(1)).diamonds,9000+45000);
+});
+
+test('refund retries cannot refund a later bet, including after the round advances', async () => {
+  const s = setup(7); s.store.seed(1, { diamonds: 100000 }); await s.fw.start();
+  const roundId = s.fw._round().id;
+  assert.equal((await s.fw.undo(1, 'fw-undo-empty-01', roundId)).refunded, 0);
+  await s.fw.bet(1, 0, 5000, 'fw-refund-bet-01');
+  assert.equal((await s.fw.undo(1, 'fw-undo-empty-01', roundId)).refunded, 0);
+  assert.equal((await s.fw.undo(1, 'fw-undo-request-01', roundId)).refunded, 5000);
+  await s.fw.bet(1, 1, 10000, 'fw-refund-bet-02');
+  assert.equal((await s.fw.undo(1, 'fw-undo-request-01', roundId)).refunded, 5000);
+  assert.equal(await bal(s, 1), 90000);
+  assert.equal((await s.fw.leave(1, 'fw-leave-request-01', roundId)).refunded, 10000);
+  await s.fw.bet(1, 2, 5000, 'fw-refund-bet-03');
+  assert.equal((await s.fw.leave(1, 'fw-leave-request-01', roundId)).refunded, 10000);
+  assert.equal(await bal(s, 1), 95000);
+  s.clock.t += 31500; await s.fw._closeRound();
+  s.clock.t += 12000; await s.fw.start();
+  assert.equal((await s.fw.leave(1, 'fw-leave-request-01', roundId)).refunded, 10000);
+  assert.equal(await bal(s, 1), 95000);
+  const refunds = s.store._state().ledger.filter((x) => x.kind === 'fruitwheel_refund');
+  assert.equal(refunds.length, 2);
+});
+
+test('10, 25, 50 and 100 concurrent bettors reconcile to exactly one debit per accepted chip', async () => {
+  for (const count of [10, 25, 50, 100]) {
+    const users = Array.from({ length: count }, (_, i) => ({ id: i + 1, public_id: 'V' + (i + 1) }));
+    const store = createMemoryWalletStore({ users }); const wallet = createWalletService({ store });
+    const clock = { t: Date.now() }; const fw = FW.createFruitWheel({ wallet, store, now: () => clock.t, timers: { setTimeout: () => ({}), clearTimeout() {} }, pickFn: () => 7, logger: { error() {} } });
+    for (const u of users) store.seed(u.id, { diamonds: 10000 });
+    await fw.start(); const roundId = fw._round().id;
+    await Promise.all(users.map((u) => fw.betMany(u.id, [0, 1, 2, 3].map((food) => ({
+      food, chip: 1000, idempotencyKey: `fw-load-${count}-${u.id}-${food}`
+    })), roundId)));
+    const state = store._state();
+    assert.equal(state.ledger.filter((x) => x.kind === 'fruitwheel_bet').length, count * 4);
+    for (const u of users) {
+      assert.equal((await store.getBalance(u.id)).diamonds, 6000);
+      assert.equal(state.ledger.filter((x) => x.user_id === u.id && x.kind === 'fruitwheel_bet').length, 4);
+    }
+    for (const u of users) {
+      const entries = state.ledger.filter((x) => x.user_id === u.id);
+      assert.equal((await store.getBalance(u.id)).diamonds, 10000 + entries.reduce((a, x) => a + x.delta, 0));
+    }
+  }
+});
+
+test('two instances share one Fruit Wheel round and only one payout survives concurrent timers', async () => {
+  const s = setup(7); s.store.seed(1, { diamonds: 100000 });
+  const timers2 = { setTimeout: () => ({}), clearTimeout() {} };
+  const fw2 = FW.createFruitWheel({ wallet: s.wallet, store: s.store, now: () => s.clock.t, timers: timers2, pickFn: () => 7, logger: { error() {} } });
+  await Promise.all([s.fw.start(), fw2.start()]);
+  assert.equal(s.fw._round().id, fw2._round().id);
+  await s.fw.bet(1, 7, 1000, 'fw-instance-bet-01');
+  s.clock.t += 31500;
+  await Promise.all([s.fw._closeRound(), fw2._closeRound()]);
+  assert.equal(await bal(s, 1), 100000 - 1000 + 45000);
+  assert.equal(s.store._state().ledger.filter((x) => x.kind === 'fruitwheel_win').length, 1);
+});
+
+test('a process restart resumes a settling Fruit Wheel round and never pays it twice', async () => {
+  const s = setup(7); s.store.seed(1, { diamonds: 100000 }); await s.fw.start();
+  await s.fw.bet(1, 7, 1000, 'fw-restart-bet-001');
+  s.clock.t += 31500;
+  const realTx = s.store.tx.bind(s.store); let calls = 0;
+  s.store.tx = (fn) => (++calls === 2 ? Promise.reject(new Error('simulated lost settlement connection')) : realTx(fn));
+  await assert.rejects(s.fw._closeRound(), /simulated lost settlement connection/);
+  s.store.tx = realTx;
+  assert.equal((await s.fw.view(1)).phase, 'settling');
+
+  const recovered = setup(7);
+  Object.assign(recovered.store._state(), s.store._state()); recovered.clock.t = s.clock.t;
+  await recovered.fw.start();
+  assert.equal((await bal(recovered, 1)), 100000 - 1000 + 45000);
+  const restartedAgain = setup(7);
+  Object.assign(restartedAgain.store._state(), recovered.store._state()); restartedAgain.clock.t = recovered.clock.t;
+  await restartedAgain.fw.start();
+  assert.equal((await bal(restartedAgain, 1)), 100000 - 1000 + 45000);
+  assert.equal(restartedAgain.store._state().ledger.filter((x) => x.kind === 'fruitwheel_win').length, 1);
+});
+
+test('a second live instance recovers settlement after the first instance fails', async () => {
+  const s = setup(7); s.store.seed(1, { diamonds: 100000 });
+  const fw2 = FW.createFruitWheel({ wallet: s.wallet, store: s.store, now: () => s.clock.t, timers: { setTimeout: () => ({}), clearTimeout() {} }, pickFn: () => 7, logger: { error() {} } });
+  await Promise.all([s.fw.start(), fw2.start()]);
+  await s.fw.bet(1, 7, 1000, 'fw-second-instance-recover');
+  s.clock.t += 31500;
+  const realTx = s.store.tx.bind(s.store); let calls = 0;
+  s.store.tx = (fn) => (++calls === 2 ? Promise.reject(new Error('simulated settlement outage')) : realTx(fn));
+  await assert.rejects(s.fw._closeRound(), /simulated settlement outage/);
+  s.store.tx = realTx;
+  await fw2._closeRound();
+  assert.equal(await bal(s, 1), 100000 - 1000 + 45000);
+  assert.equal(s.store._state().ledger.filter((x) => x.kind === 'fruitwheel_win').length, 1);
 });

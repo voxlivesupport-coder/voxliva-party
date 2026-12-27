@@ -37,7 +37,19 @@ const { createWalletService } = require('../server/services/walletService');
   const flush = async (phase) => { due.pop()(); for (let i = 0; i < 600; i++) { if (fw._round().phase === phase) return; await new Promise((r) => setTimeout(r, 50)); } throw new Error('round did not reach ' + phase); };
   const report = []; let accepted = 0;
   await fw.start();
-  for (const n of [50, 100, 200, 500]) {
+  // Duplicate requests must settle once even when 20 concurrent callers arrive together.
+  const round0 = fw._round();
+  const duplicateKey = `duplicate-${run}`;
+  const duplicateOut = await Promise.allSettled(Array.from({ length: 20 }, () => fw.bet(users[0], 0, 1000000, duplicateKey)));
+  const duplicateFulfilled = duplicateOut.filter((r) => r.status === 'fulfilled').length;
+  const duplicateLedger = await db.getPool().query("SELECT count(*)::int AS n FROM wallet_ledger WHERE kind='fruitwheel_bet' AND idempotency_key=$1", [duplicateKey]);
+  if (duplicateFulfilled !== 20 || duplicateLedger.rows[0].n !== 1) throw new Error(`duplicate request mismatch: callers=${duplicateFulfilled}, ledger=${duplicateLedger.rows[0].n}`);
+  accepted += 1;
+  await fw.leave(users[0], `leave-${run}`, round0.id);
+  const afterLeave = await store.getBalance(users[0]);
+  if (afterLeave.diamonds !== SEED - 1000000 + 1000000) throw new Error('leave refund did not restore the duplicate bet');
+
+  for (const n of [10, 25, 50, 100]) {
     const round = fw._round(); offset += Math.max(0, round.endsAt - (Date.now() + offset) - 10000);   // final 10 seconds
     const loop = monitorEventLoopDelay({ resolution: 10 }); loop.enable(); const cpu = process.cpuUsage(), q0 = queries, lat = []; let failed = 0, errors = 0;
     let last = Date.now(), drift = 0; const beat = setInterval(() => { drift = Math.max(drift, Date.now() - last - 100); last = Date.now(); }, 100);
@@ -48,8 +60,11 @@ const { createWalletService } = require('../server/services/walletService');
       lat.push(Date.now() - s);
     }));
     clearInterval(beat); loop.disable(); lat.sort((a, b) => a - b); const c = process.cpuUsage(cpu), p = (x) => lat[Math.min(lat.length - 1, Math.floor(lat.length * x))];
-    report.push({ requests: n, wallMs: Date.now() - t0, p50: p(0.5), p95: p(0.95), p99: p(0.99), queries: queries - q0, rejectedChips: failed, erroredRequests: errors, loopP99ms: Math.round(loop.percentile(99) / 1e6), timerLateMaxMs: drift, cpuMs: Math.round((c.user + c.system) / 1000), rssMB: Math.round(process.memoryUsage().rss / 1e6) });
-    offset += 12000; await flush('result'); await flush('betting');   // settle, then the next round
+    const poolState = db.getPool();
+    report.push({ requests: n, wallMs: Date.now() - t0, p50: p(0.5), p95: p(0.95), p99: p(0.99), queries: queries - q0,
+      poolTotal: poolState.totalCount, poolIdle: poolState.idleCount, poolWaiting: poolState.waitingCount,
+      rejectedChips: failed, erroredRequests: errors, loopP99ms: Math.round(loop.percentile(99) / 1e6), timerLateMaxMs: drift, cpuMs: Math.round((c.user + c.system) / 1000), rssMB: Math.round(process.memoryUsage().rss / 1e6) });
+    offset += 12000; await flush('result'); offset += 12000; await flush('betting');   // settle, then wait through the result phase
   }
   console.table(report);
   // Failure injection: a transaction that dies after the debits must leave no trace.

@@ -1,0 +1,60 @@
+name: Wallet and PostgreSQL CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+      - fix/teen-patti-food-wheel-transactions
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-and-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: voxliva_test
+          POSTGRES_PASSWORD: voxliva_test
+          POSTGRES_DB: voxliva_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U voxliva_test -d voxliva_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_SSL: "false"
+      VOX_TEST_DATABASE_URL: postgres://voxliva_test:voxliva_test@127.0.0.1:5432/voxliva_test
+      VOX_WALLET_TEST_DATABASE_URL: postgres://voxliva_test:voxliva_test@127.0.0.1:5432/voxliva_test
+      GREEDY_TEST_DATABASE_URL: postgres://voxliva_test:voxliva_test@127.0.0.1:5432/voxliva_test
+      DB_POOL_MAX: "10"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: npm run test:integration
+      - run: npm run test:wallet-concurrency
+      - run: npm run test:greedy-pg
