@@ -49,7 +49,7 @@ const { createWalletService } = require('../server/services/walletService');
     }));
     clearInterval(beat); loop.disable(); lat.sort((a, b) => a - b); const c = process.cpuUsage(cpu), p = (x) => lat[Math.min(lat.length - 1, Math.floor(lat.length * x))];
     report.push({ requests: n, wallMs: Date.now() - t0, p50: p(0.5), p95: p(0.95), p99: p(0.99), queries: queries - q0, rejectedChips: failed, erroredRequests: errors, loopP99ms: Math.round(loop.percentile(99) / 1e6), timerLateMaxMs: drift, cpuMs: Math.round((c.user + c.system) / 1000), rssMB: Math.round(process.memoryUsage().rss / 1e6) });
-    offset += 12000; await flush('result'); await flush('betting');   // settle, then the next round
+    offset += 12000; await flush('result'); offset += 12000; await flush('betting');   // settle, then wait through the result phase
   }
   console.table(report);
   // Failure injection: a transaction that dies after the debits must leave no trace.

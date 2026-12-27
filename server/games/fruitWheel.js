@@ -47,8 +47,17 @@ const zero = () => FOODS.map(() => 0);
 function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, timers = { setTimeout, clearTimeout }, pickFn = pickFood, logger = console }) {
   const KEY = 'fruitwheel:round', HIST = 'fruitwheel:history', META = 'fruitwheel:meta';
   let round = null, emit = () => {}, timer = null, stopped = false;
+  const lockKv = (t, key) => (t.lockKv ? t.lockKv(key) : t.getKv(key));
   const later = (fn, ms) => { if (stopped) return; timer = timers.setTimeout(() => { fn().catch((e) => { logger.error('[fruitwheel]', e && e.message); later(resume, 1000); }); }, ms); if (timer && timer.unref) timer.unref(); };
   const sum = (a) => a.reduce((x, y) => x + y, 0);
+  const refundIdentity = (action, roundId, userId, requestKey) => {
+    const digest = crypto.createHash('sha256').update(requestKey).digest('hex').slice(0, 24);
+    return `fruitwheel-${action}:${roundId}:${userId}:${digest}`;
+  };
+  const readRefund = async (t, userId, ledgerKey) => {
+    if (!t.getLedgerEntry) throw new Error('Wallet store must support ledger lookups for idempotent refunds');
+    return t.getLedgerEntry(userId, 'diamonds', ledgerKey);
+  };
 
   // Reads never take the round row lock (betting and settlement own it). Concurrent polls share one read.
   const readKv = (k) => (store.getKv ? store.getKv(k) : store.tx((t) => t.getKv(k)));
@@ -110,21 +119,27 @@ function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, tim
     return list.reverse().slice(0, 30).map(({ net, ...g }) => ({ ...g, after: g.before + net, winner: winnerOf.has(g.roundId) ? winnerOf.get(g.roundId) : null }));
   }
   async function newRound() {
-    round = await store.tx(async (t) => {
-      const meta = (await t.getKv(META)) || { last: 0 }; meta.last += 1; await t.setKv(META, meta);
+    const result = await store.tx(async (t) => {
+      const current = await lockKv(t, KEY);
+      if (current && (current.phase !== 'result' || now() < current.endsAt)) return { round: current, created: false };
+      const meta = (await lockKv(t, META)) || { last: 0 }; meta.last += 1; await t.setKv(META, meta);
       const r = { id: meta.last, phase: 'betting', endsAt: now() + BET_MS, bets: {}, betEntries: {}, winner: null };
-      await t.setKv(KEY, r); return r;
+      await t.setKv(KEY, r); return { round: r, created: true };
     });
-    emit('fruitwheel:round', { roundId: round.id, endsAt: round.endsAt, serverNow: now() });
-    later(closeRound, BET_MS + LATE_MS);
+    round = result.round;
+    if (result.created) emit('fruitwheel:round', { roundId: round.id, endsAt: round.endsAt, serverNow: now() });
+    if (round.phase === 'betting') later(closeRound, Math.max(0, round.endsAt + LATE_MS - now()));
+    else if (round.phase === 'settling') { const active = round; later(() => settle(active), 0); }
+    else later(newRound, Math.max(0, round.endsAt - now()));
   }
   async function closeRound() {
     const frozen = await store.tx(async (t) => {
-      const cur = await t.getKv(KEY); if (!cur || cur.phase !== 'betting') return null;
-      cur.phase = 'settling'; cur.winner = pickFn(rng); await t.setKv(KEY, cur); return { ...cur, _claimed: true };
+      const cur = await lockKv(t, KEY); if (!cur) return null;
+      if (cur.phase === 'settling') return cur;
+      if (cur.phase !== 'betting' || now() < cur.endsAt + LATE_MS) return null;
+      cur.phase = 'settling'; cur.winner = pickFn(rng); await t.setKv(KEY, cur); return cur;
     });
-    if (!frozen || frozen.phase !== 'settling' || !frozen._claimed) return;
-    delete frozen._claimed;
+    if (!frozen || frozen.phase !== 'settling') return;
     await settle(frozen);
   }
   // Top 3 eligible winners of the round (highest payout first; equal payouts: lower user id first). Name and photo come from the
@@ -144,13 +159,14 @@ function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, tim
     const winners = Object.entries(r.bets).map(([uid, b]) => ({ userId: Number(uid), payout: hit.reduce((a, f) => a + b[f] * FOODS[f][2], 0) })).filter((w) => w.payout > 0);
     const top3 = await topWinners(winners);
     const done = await wallet.withWallets(winners.map((w) => w.userId), async ({ t, apply }) => {
+      const cur = await lockKv(t, KEY);
+      if (!cur || cur.id !== r.id || cur.phase !== 'settling') return null;
       for (const w of winners) {
         const key = `fruitwheel-win:${r.id}:${w.userId}`;
         if (!(await t.hasLedgerKey(w.userId, 'diamonds', key))) await apply({ userId: w.userId, currency: 'diamonds', delta: w.payout, kind: 'fruitwheel_win', refType: 'fruitwheel_round', refId: String(r.id), idempotencyKey: key });
       }
-      const cur = await t.getKv(KEY); if (!cur || cur.phase !== 'settling') return null;
       cur.phase = 'result'; cur.endsAt = now() + RESULT_MS; cur.completedAt = now(); cur.top3 = top3; cur.winnerCount = winners.length; await t.setKv(KEY, cur);
-      const hist = (await t.getKv(HIST)) || []; hist.push({ roundId: cur.id, winner: cur.winner, multiplier: mult, mix: mixKey, completedAt: cur.completedAt }); await t.setKv(HIST, hist.slice(-500));
+      const hist = (await lockKv(t, HIST)) || []; hist.push({ roundId: cur.id, winner: cur.winner, multiplier: mult, mix: mixKey, completedAt: cur.completedAt }); await t.setKv(HIST, hist.slice(-500));
       return cur;
     });
     if (!done) return;
@@ -162,7 +178,7 @@ function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, tim
   // GROUP COMMIT: every bet request that is waiting is committed in ONE transaction. The round row is read and written once per
   // batch (not once per request), bets never queue on each other for the row lock, and betting uses a single pool connection.
   // Each chip still gets its own debit + ledger row with a unique idempotency key.
-  const MAX_JOBS = 50;
+  const MAX_JOBS = 50, MAX_CHIPS_PER_TX = 100;
   const queue = []; let draining = false;
   function place(userId, items, roundId) {
     const receivedAt = now();   // the deadline is judged on ARRIVAL, so time spent waiting for the database never matters
@@ -172,7 +188,9 @@ function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, tim
     if (draining) return; draining = true;
     await null;
     while (queue.length) {
-      const jobs = queue.splice(0, MAX_JOBS);
+      let count = 0, chips = 0;
+      while (count < queue.length && count < MAX_JOBS && (!count || chips + queue[count].items.length <= MAX_CHIPS_PER_TX)) chips += queue[count++].items.length;
+      const jobs = queue.splice(0, count);
       try { await commit(jobs); }
       catch (e) {
         // Nothing was written (rolled back). Commit one by one so a single bad request cannot fail everybody else.
@@ -186,7 +204,13 @@ function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, tim
     const closed = () => new WalletError('betting_closed', 'Betting is closed', 409);
     let results;
     const cur = await wallet.withWallets(jobs.map((j) => j.userId), async ({ t, apply }) => {
-      const r = await t.getKv(KEY); results = jobs.map(() => ({ rejected: [], chips: [] }));   // reset if the transaction is retried
+      const r = await lockKv(t, KEY); results = jobs.map(() => ({ rejected: [], chips: [] }));   // reset if the transaction is retried
+      const candidateKeys = [];
+      for (const job of jobs) for (const it of job.items) {
+        const key = it && it.idempotencyKey;
+        if (typeof key === 'string' && /^[A-Za-z0-9_\-:.]{8,80}$/.test(key)) candidateKeys.push({ userId: job.userId, key });
+      }
+      const replayed = new Set(await t.hasLedgerKeys(candidateKeys, 'diamonds'));
       let placed = 0;
       for (let n = 0; n < jobs.length; n++) {
         const { userId, items, roundId, receivedAt } = jobs[n];
@@ -195,9 +219,11 @@ function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, tim
             const key = rules.validateIdempotencyKey(it && it.idempotencyKey);
             const idx = Number(it.food), amt = Number(it.chip);
             if (!Number.isInteger(idx) || idx < 0 || idx >= FOODS.length || !CHIPS.includes(amt)) throw new WalletError('bad_bet', 'Invalid food or chip');
-            if (await t.hasLedgerKey(userId, 'diamonds', key)) continue;   // a retry of an accepted chip stays accepted
+            const tag = `${userId}:${key}`;
+            if (replayed.has(tag)) continue;   // a retry of an accepted chip stays accepted
             if (!r || r.phase !== 'betting' || receivedAt >= r.endsAt || (roundId && Number(roundId) !== r.id)) throw closed();
             await apply({ userId, currency: 'diamonds', delta: -amt, kind: 'fruitwheel_bet', refType: 'fruitwheel_round', refId: String(r.id), idempotencyKey: key, meta: { food: idx } });
+            replayed.add(tag);
             const mine = r.bets[userId] || (r.bets[userId] = zero()); mine[idx] += amt;
             const entries = r.betEntries || (r.betEntries = {}); const grp = typeof it.grp === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(it.grp) ? it.grp : null;   // chips of one Fruit/Pizza tap share a group id so Undo takes them back together
             (entries[userId] || (entries[userId] = [])).push(grp ? { food: idx, amount: amt, idempotencyKey: key, grp } : { food: idx, amount: amt, idempotencyKey: key });
@@ -225,7 +251,7 @@ function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, tim
 
   // Continue the loop from whatever is persisted (server start, or after a failed transition).
   async function resume() {
-    const saved = await store.tx(async (t) => t.getKv(KEY));
+    const saved = await store.tx(async (t) => lockKv(t, KEY));
     if (!saved) return newRound();
     round = saved;
     if (saved.phase === 'betting') { if (now() >= saved.endsAt + LATE_MS) return closeRound(); later(closeRound, Math.max(0, saved.endsAt + LATE_MS - now())); return; }
@@ -249,17 +275,26 @@ function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, tim
       return { ...(await view(userId)), rejected };
     },
     // Undo the most recent bet using an idempotent server-side refund.
-    async undo(userId) {
+    async undo(userId, idempotencyKey, roundId) {
+      const targetRound = Number(roundId);
+      if (!Number.isSafeInteger(targetRound) || targetRound < 1) throw new WalletError('bad_round', 'Invalid round', 400);
+      const requestKey = rules.validateIdempotencyKey(idempotencyKey);
       const out = await wallet.withWallets([userId], async ({ t, apply }) => {
-        const r = await t.getKv(KEY);
-        if (!r || r.phase !== 'betting' || now() >= r.endsAt) throw new WalletError('betting_closed', 'Betting is closed', 409);
+        const r = await lockKv(t, KEY);
+        const ledgerKey = refundIdentity('undo', targetRound, userId, requestKey);
+        const previous = await readRefund(t, userId, ledgerKey);
+        if (previous) return { refunded: Math.max(0, previous.delta) };
+        if (!r || Number(r.id) !== targetRound || r.phase !== 'betting' || now() >= r.endsAt) throw new WalletError('betting_closed', 'Betting is closed', 409);
+        const ops = r.undoRequests || (r.undoRequests = {});
+        const digest = ledgerKey.slice(ledgerKey.lastIndexOf(':') + 1);
+        const userOps = ops[userId] || (ops[userId] = {});
+        if (Object.prototype.hasOwnProperty.call(userOps, digest)) return { refunded: userOps[digest] };
         const entries = r.betEntries || {}; const mine = entries[userId] || [];
-        const last = mine.pop(); if (!last) return { refunded: 0 };
-        const popped = [last]; if (last.grp) while (mine.length && mine[mine.length - 1].grp === last.grp) popped.push(mine.pop());
+        const last = mine.pop(); const popped = last ? [last] : [];
+        if (last && last.grp) while (mine.length && mine[mine.length - 1].grp === last.grp) popped.push(mine.pop());
         const back = popped.reduce((a, e) => a + Number(e.amount), 0);
-        const refunds = r.undoRefunds || (r.undoRefunds = {}); const n = (refunds[userId] || 0) + 1;
-        await apply({ userId, currency: 'diamonds', delta: back, kind: 'fruitwheel_refund', refType: 'fruitwheel_round', refId: String(r.id), idempotencyKey: `fruitwheel-undo:${r.id}:${userId}:${n}` });
-        refunds[userId] = n;
+        if (back) await apply({ userId, currency: 'diamonds', delta: back, kind: 'fruitwheel_refund', refType: 'fruitwheel_round', refId: String(r.id), idempotencyKey: ledgerKey });
+        userOps[digest] = back;
         const bets = r.bets[userId] || zero(); popped.forEach((e) => { bets[e.food] = Math.max(0, Number(bets[e.food]) - Number(e.amount)); });
         if (!sum(bets)) delete r.bets[userId]; else r.bets[userId] = bets;
         if (!mine.length) delete entries[userId]; else entries[userId] = mine;
@@ -269,15 +304,25 @@ function createFruitWheel({ wallet, store, rng = defaultRng, now = Date.now, tim
       return { ...out, ...(await view(userId)) };
     },
     // Leaving during betting refunds all of the user's open chips.
-    async leave(userId) {
+    async leave(userId, idempotencyKey, roundId) {
+      const targetRound = Number(roundId);
+      if (!Number.isSafeInteger(targetRound) || targetRound < 1) throw new WalletError('bad_round', 'Invalid round', 400);
+      const requestKey = rules.validateIdempotencyKey(idempotencyKey);
       const out = await wallet.withWallets([userId], async ({ t, apply }) => {
-        const r = await t.getKv(KEY); if (!r || r.phase !== 'betting' || now() >= r.endsAt) return { refunded: 0 };
-        const mine = r.bets[userId]; const total = mine ? sum(mine) : 0; if (!total) return { refunded: 0 };
-        // One ledger key per refund EVENT: leave -> bet again -> leave again in the same round refunds twice, and the unique
-        // ledger index (user, currency, key) would otherwise reject the second refund and the chips would be lost.
-        const refunds = r.refunds || (r.refunds = {}); const n = (refunds[userId] || 0) + 1;
-        await apply({ userId, currency: 'diamonds', delta: total, kind: 'fruitwheel_refund', refType: 'fruitwheel_round', refId: String(r.id), idempotencyKey: `fruitwheel-refund:${r.id}:${userId}:${n}` });
-        refunds[userId] = n; delete r.bets[userId]; if (r.betEntries) delete r.betEntries[userId]; await t.setKv(KEY, r); round = r; return { refunded: total };
+        const r = await lockKv(t, KEY);
+        const ledgerKey = refundIdentity('refund', targetRound, userId, requestKey);
+        const previous = await readRefund(t, userId, ledgerKey);
+        if (previous) return { refunded: Math.max(0, previous.delta) };
+        if (!r || Number(r.id) !== targetRound || r.phase !== 'betting' || now() >= r.endsAt) throw new WalletError('betting_closed', 'Betting is closed', 409);
+        const ops = r.leaveRequests || (r.leaveRequests = {});
+        const digest = ledgerKey.slice(ledgerKey.lastIndexOf(':') + 1);
+        const userOps = ops[userId] || (ops[userId] = {});
+        if (Object.prototype.hasOwnProperty.call(userOps, digest)) return { refunded: userOps[digest] };
+        const mine = r.bets[userId]; const total = mine ? sum(mine) : 0;
+        if (total) await apply({ userId, currency: 'diamonds', delta: total, kind: 'fruitwheel_refund', refType: 'fruitwheel_round', refId: String(r.id), idempotencyKey: ledgerKey });
+        userOps[digest] = total;
+        if (total) { delete r.bets[userId]; if (r.betEntries) delete r.betEntries[userId]; }
+        await t.setKv(KEY, r); round = r; return { refunded: total };
       });
       return out;
     },

@@ -1224,13 +1224,33 @@ Play with diamonds in this game to climb the daily leaderboard. Rankings reset e
     btn.addEventListener("click", () => placeBetOnItem(btn.dataset.item, btn));
   });
 
+  const pendingRefundKeys = Object.create(null);
+  function refundRequest(action) {
+    const pendingKey = `${action}:${serverRoundId}`;
+    const storageKey = `voxliva-fw-refund:${action}:${serverRoundId}`;
+    let key = pendingRefundKeys[pendingKey];
+    try {
+      key = localStorage.getItem(storageKey) || key;
+      if (!key) { key = makeIdempotencyKey(); localStorage.setItem(storageKey, key); }
+      else localStorage.setItem(storageKey, key);
+    } catch (_) { key = key || makeIdempotencyKey(); }
+    pendingRefundKeys[pendingKey] = key;
+    return { key, storageKey, pendingKey };
+  }
+  function clearRefundRequest(request) {
+    delete pendingRefundKeys[request.pendingKey];
+    if (!request.storageKey) return;
+    try { if (localStorage.getItem(request.storageKey) === request.key) localStorage.removeItem(request.storageKey); } catch (_) {}
+  }
   $("premium-undo").addEventListener("click", () => {
     if (state.phase !== "bet" || state.settling || !state.betStack.length || !HOST) return;
-    api('/api/games/fruitwheel/undo', { method: 'POST', body: {} }).then(v => { applyServerView(v); if (HOST.VoxRoom) HOST.VoxRoom.refreshWallet().catch(() => {}); GameSound.chip(); }).catch(e => notify((e && e.message) || 'Undo failed'));
+    const request = refundRequest('undo');
+    api('/api/games/fruitwheel/undo', { method: 'POST', body: { idempotencyKey: request.key, roundId: serverRoundId } }).then(v => { applyServerView(v); clearRefundRequest(request); if (HOST.VoxRoom) HOST.VoxRoom.refreshWallet().catch(() => {}); GameSound.chip(); }).catch(e => notify((e && e.message) || 'Undo failed'));
   });
   $("premium-clear").addEventListener("click", () => {
     if (state.phase !== "bet" || state.settling || !totalBet() || !HOST) return;
-    api('/api/games/fruitwheel/leave', { method: 'POST', body: {} }).then(v => { notify('All open bets refunded: ' + formatCoin(v.refunded || 0) + ' Diamonds'); pollServer(); if (HOST.VoxRoom) HOST.VoxRoom.refreshWallet().catch(() => {}); GameSound.chip(); }).catch(e => notify((e && e.message) || 'Could not clear bets'));
+    const request = refundRequest('leave');
+    api('/api/games/fruitwheel/leave', { method: 'POST', body: { idempotencyKey: request.key, roundId: serverRoundId } }).then(v => { clearRefundRequest(request); notify('All open bets refunded: ' + formatCoin(v.refunded || 0) + ' Diamonds'); pollServer(); if (HOST.VoxRoom) HOST.VoxRoom.refreshWallet().catch(() => {}); GameSound.chip(); }).catch(e => notify((e && e.message) || 'Could not clear bets'));
   });
 
   function placeMixBet(group, btn) {

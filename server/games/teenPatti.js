@@ -39,10 +39,13 @@ const payoutFor = (amount) => Math.floor(amount * PAYOUT);
 function createTeenPatti({ wallet, store, rng = defaultRng, now = Date.now, timers = { setTimeout, clearTimeout }, dealFn = deal, resolveUser = null, logger = console }) {
   const KEY = 'tp:round', HIST = 'tp:history';
   let round = null, emit = () => {}, timer = null, stopped = false;
+  const lockKv = (t, key) => (t.lockKv ? t.lockKv(key) : t.getKv(key));
   const later = (fn, ms) => { if (stopped) return; timer = timers.setTimeout(() => { fn().catch((e) => { logger.error('[teenpatti]', e && e.message); later(resume, 1000); }); }, ms); if (timer && timer.unref) timer.unref(); };
 
   async function view(userId) {
-    const r = round; if (!r) return { phase: 'idle' };
+    const r = (await (store.getKv ? store.getKv(KEY) : store.tx((t) => t.getKv(KEY)))) || round;
+    if (!r) return { phase: 'idle' };
+    round = r;
     const done = r.phase === 'result';
     const mine = (r.bets[userId] || { A: 0, B: 0, C: 0 });
     const hist = (await (store.getKv ? store.getKv(HIST) : store.tx((t) => t.getKv(HIST)))) || [];
@@ -54,19 +57,24 @@ function createTeenPatti({ wallet, store, rng = defaultRng, now = Date.now, time
   }
 
   async function newRound() {
-    round = await store.tx(async (t) => {
-      const meta = (await t.getKv('tp:meta')) || { last: 0 }; meta.last += 1; await t.setKv('tp:meta', meta);
+    const result = await store.tx(async (t) => {
+      const current = await lockKv(t, KEY);
+      if (current && (current.phase !== 'result' || now() < current.endsAt)) return { round: current, created: false };
+      const meta = (await lockKv(t, 'tp:meta')) || { last: 0 }; meta.last += 1; await t.setKv('tp:meta', meta);
       const r = { id: meta.last, phase: 'betting', startedAt: now(), endsAt: now() + BET_MS, hands: dealFn(rng), bets: {}, pots: { A: 0, B: 0, C: 0 }, winner: null, handNames: null };
-      await t.setKv(KEY, r); return r;
+      await t.setKv(KEY, r); return { round: r, created: true };
     });
-    emit('tp:round', { roundId: round.id, endsAt: round.endsAt, serverNow: now(), pots: round.pots });
-    later(closeRound, BET_MS);
+    round = result.round;
+    if (result.created) emit('tp:round', { roundId: round.id, endsAt: round.endsAt, serverNow: now(), pots: round.pots });
+    if (round.phase === 'betting') later(closeRound, Math.max(0, round.endsAt - now()));
+    else if (round.phase === 'settling') later(() => settle(round), 0);
+    else later(newRound, Math.max(0, round.endsAt - now()));
   }
 
   // Phase 1: freeze betting + pick winner (round row only, no wallets => no lock-order cycle with bets).
   async function closeRound() {
     const frozen = await store.tx(async (t) => {
-      const cur = await t.getKv(KEY); if (!cur || cur.phase !== 'betting') return cur;
+      const cur = await lockKv(t, KEY); if (!cur || cur.phase !== 'betting' || now() < cur.endsAt) return cur;
       const { winner, handNames } = pickWinner(cur.hands); cur.phase = 'settling'; cur.winner = winner; cur.handNames = handNames; await t.setKv(KEY, cur); return cur;
     });
     if (!frozen || frozen.phase !== 'settling') return;
@@ -75,26 +83,30 @@ function createTeenPatti({ wallet, store, rng = defaultRng, now = Date.now, time
   // Phase 2: pay winners exactly once (ledger key per user), then publish the result.
   async function settle(r) {
     const winners = Object.entries(r.bets).map(([uid, b]) => ({ userId: Number(uid), amount: b[r.winner] || 0 })).filter((w) => w.amount > 0);
-    const done = await wallet.withWallets(winners.map((w) => w.userId).concat([]), async ({ t, apply }) => {
+    const done = await wallet.withWallets(winners.map((w) => w.userId), async ({ t, apply }) => {
+      const cur = await lockKv(t, KEY);
+      if (!cur || cur.id !== r.id || cur.phase !== 'settling') return null;
       for (const w of winners) {
         const key = `tp-win:${r.id}:${w.userId}`;
         if (!(await t.hasLedgerKey(w.userId, 'diamonds', key))) await apply({ userId: w.userId, currency: 'diamonds', delta: payoutFor(w.amount), kind: 'teenpatti_win', refType: 'tp_round', refId: String(r.id), idempotencyKey: key });
       }
-      const cur = await t.getKv(KEY); cur.phase = 'result'; cur.endsAt = now() + RESULT_MS; await t.setKv(KEY, cur);
-      const hist = (await t.getKv(HIST)) || []; hist.push({ roundId: cur.id, winner: cur.winner, handNames: cur.handNames, at: new Date(now()).toISOString() }); await t.setKv(HIST, hist.slice(-100));
+      cur.phase = 'result'; cur.endsAt = now() + RESULT_MS; await t.setKv(KEY, cur);
+      const hist = (await lockKv(t, HIST)) || []; hist.push({ roundId: cur.id, winner: cur.winner, handNames: cur.handNames, at: new Date(now()).toISOString() }); await t.setKv(HIST, hist.slice(-100));
       return cur;
     });
+    if (!done) return;
     round = done;
     emit('tp:result', { roundId: done.id, winner: done.winner, cards: done.hands, handNames: done.handNames, pots: done.pots, endsAt: done.endsAt, winners: winners.map((w) => ({ userId: w.userId, payout: payoutFor(w.amount) })) });
     later(newRound, RESULT_MS);
   }
 
   async function resume() {
-      const saved = await store.tx(async (t) => t.getKv(KEY));
+      const saved = await store.tx(async (t) => lockKv(t, KEY));
       if (!saved) return newRound();
       round = saved;
       if (saved.phase === 'betting') { if (now() >= saved.endsAt) return closeRound(); later(closeRound, Math.max(0, saved.endsAt - now())); return; }
       if (saved.phase === 'settling') return settle(saved);
+      if (now() >= saved.endsAt) return newRound();
       later(newRound, Math.max(0, saved.endsAt - now()));
     }
 
@@ -105,12 +117,11 @@ function createTeenPatti({ wallet, store, rng = defaultRng, now = Date.now, time
     async bet(userId, side, amount, idempotencyKey) {
       const key = rules.validateIdempotencyKey(idempotencyKey);
       if (!SIDES.includes(side) || !CHIPS.includes(Number(amount))) throw new WalletError('bad_bet', 'Invalid chair or chip');
-      if (!round || round.phase !== 'betting' || now() >= round.endsAt) throw new WalletError('betting_closed', 'Betting is closed', 409);
       const amt = Number(amount), receivedAt = now();
       const cur = await wallet.withWallets([userId], async ({ t, apply }) => {
-        const r = await t.getKv(KEY);   // row-locked: serialises with closeRound
-        if (!r || r.phase !== 'betting' || receivedAt >= r.endsAt) throw new WalletError('betting_closed', 'Betting is closed', 409);
+        const r = await lockKv(t, KEY);
         if (await t.hasLedgerKey(userId, 'diamonds', key)) return { ...r, _replayed: true };
+        if (!r || r.phase !== 'betting' || receivedAt >= r.endsAt) throw new WalletError('betting_closed', 'Betting is closed', 409);
         await apply({ userId, currency: 'diamonds', delta: -amt, kind: 'teenpatti_bet', refType: 'tp_round', refId: String(r.id), idempotencyKey: key, meta: { side } });
         const mine = r.bets[userId] || (r.bets[userId] = { A: 0, B: 0, C: 0 }); mine[side] += amt; r.pots[side] += amt;
         await t.setKv(KEY, r); return r;
