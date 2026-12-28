@@ -17,12 +17,15 @@ test('Android wrapper prepares Capacitor project, preserves VoxLiva icons and ex
   assert.doesNotMatch(prepare, /AIzaSy[A-Za-z0-9_-]{20,}|BEGIN PRIVATE KEY/);
 });
 
-test('Android CI declares debug APK, signed release APK and signed release AAB jobs', () => {
+test('Android CI builds a debug APK and conditionally builds signed APK/AAB outputs', () => {
   const yml = fs.readFileSync(path.join(root, '.github/workflows/android-build.yml'), 'utf8');
-  for (const name of ['debug-apk', 'release-apk', 'release-aab']) assert.match(yml, new RegExp('^  ' + name + ':', 'm'));
+  assert.match(yml, /^  android-build:/m);
+  assert.match(yml, /workflow_dispatch:/);
+  assert.match(yml, /android-release-hardening/);
   assert.match(yml, /KEYSTORE_BASE64/);
   assert.match(yml, /assembleDebug/);
   assert.match(yml, /assembleRelease/);
   assert.match(yml, /bundleRelease/);
+  assert.match(yml, /if: steps\.signing\.outputs\.available == 'true'/);
   assert.match(yml, /npm test/);
 });
