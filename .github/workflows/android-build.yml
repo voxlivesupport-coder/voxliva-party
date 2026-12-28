@@ -42,22 +42,22 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          signing_count=0
-          for value in "$KEYSTORE_BASE64" "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD"; do
-            if [ -n "$value" ]; then signing_count=$((signing_count + 1)); fi
-          done
-          if [ "$signing_count" -ne 0 ] && [ "$signing_count" -ne 4 ]; then
-            echo "::error::Release signing secrets are only partially configured; set all four signing secrets or none."
-            exit 1
-          fi
-          if [ "$signing_count" -eq 4 ] && [ -n "$APP_SERVER_URL_SECRET" ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+          missing_secrets=()
+          [ -n "$KEYSTORE_BASE64" ] || missing_secrets+=(KEYSTORE_BASE64)
+          [ -n "$KEYSTORE_PASSWORD" ] || missing_secrets+=(KEYSTORE_PASSWORD)
+          [ -n "$KEY_ALIAS" ] || missing_secrets+=(KEY_ALIAS)
+          [ -n "$KEY_PASSWORD" ] || missing_secrets+=(KEY_PASSWORD)
+          [ -n "$APP_SERVER_URL_SECRET" ] || missing_secrets+=(APP_SERVER_URL)
+          if [ "${#missing_secrets[@]}" -eq 0 ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             echo "available=true" >> "$GITHUB_OUTPUT"
           else
             echo "available=false" >> "$GITHUB_OUTPUT"
-            if [ "$signing_count" -eq 4 ] && [ -z "$APP_SERVER_URL_SECRET" ]; then
-              echo "Signed release outputs skipped: APP_SERVER_URL must contain the production HTTPS origin."
+            if [ "${#missing_secrets[@]}" -gt 0 ]; then
+              missing_list=$(IFS=', '; echo "${missing_secrets[*]}")
+              echo "::notice::Signed release outputs skipped; missing GitHub Actions secrets: $missing_list"
+              echo "Missing release secrets: $missing_list" >> "$GITHUB_STEP_SUMMARY"
             else
-              echo "Signed release outputs skipped: configure all four release signing secrets and, for manual builds, APP_SERVER_URL."
+              echo "Signed release outputs are only produced by manual workflow dispatch."
             fi
           fi
       - name: Prepare and sync Capacitor Android project
@@ -100,8 +100,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: steps.signing.outputs.available == 'true'
         with:
-          name: voxliva-signed-release
-          path: |
-            android-app/android/app/build/outputs/apk/release/*.apk
-            android-app/android/app/build/outputs/bundle/release/*.aab
+          name: voxliva-release-apk
+          path: android-app/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: steps.signing.outputs.available == 'true'
+        with:
+          name: voxliva-release-aab
+          path: android-app/android/app/build/outputs/bundle/release/*.aab
           if-no-files-found: error

@@ -27,5 +27,10 @@ test('Android CI builds a debug APK and conditionally builds signed APK/AAB outp
   assert.match(yml, /assembleRelease/);
   assert.match(yml, /bundleRelease/);
   assert.match(yml, /if: steps\.signing\.outputs\.available == 'true'/);
+  assert.match(yml, /name: voxliva-release-aab/);
+  for (const secret of ['KEYSTORE_BASE64', 'KEYSTORE_PASSWORD', 'KEY_ALIAS', 'KEY_PASSWORD', 'APP_SERVER_URL']) {
+    assert.match(yml, new RegExp(secret));
+  }
+  assert.match(yml, /missing_secrets\+=\(APP_SERVER_URL\)/);
   assert.match(yml, /npm test/);
 });
