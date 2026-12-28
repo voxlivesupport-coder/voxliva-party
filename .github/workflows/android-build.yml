@@ -1,150 +1,111 @@
 name: Android builds
 on:
-  workflow_dispatch:
   push:
-    tags: ['v*']
+    branches:
+      - android-release-hardening
+  workflow_dispatch:
 
 jobs:
-  debug-apk:
+  android-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    concurrency:
+      group: android-${{ github.ref }}
+      cancel-in-progress: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 20 }
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: package-lock.json
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
-      - uses: android-actions/setup-android@v3
-      - run: npm install --no-audit --no-fund
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: ''
+      - name: Install Android SDK 36
+        run: sdkmanager 'platforms;android-36' 'build-tools;36.0.0'
+      - run: npm ci --no-audit --no-fund
       - run: npm test
       - run: npm run build
-      - name: Prepare Android app
+      - id: signing
+        name: Check optional release configuration
         env:
-          APP_SERVER_URL: ${{ secrets.APP_SERVER_URL }}
+          APP_SERVER_URL_SECRET: ${{ secrets.APP_SERVER_URL }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          missing_secrets=()
+          [ -n "$KEYSTORE_BASE64" ] || missing_secrets+=(KEYSTORE_BASE64)
+          [ -n "$KEYSTORE_PASSWORD" ] || missing_secrets+=(KEYSTORE_PASSWORD)
+          [ -n "$KEY_ALIAS" ] || missing_secrets+=(KEY_ALIAS)
+          [ -n "$KEY_PASSWORD" ] || missing_secrets+=(KEY_PASSWORD)
+          [ -n "$APP_SERVER_URL_SECRET" ] || missing_secrets+=(APP_SERVER_URL)
+          if [ "${#missing_secrets[@]}" -eq 0 ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "available=false" >> "$GITHUB_OUTPUT"
+            if [ "${#missing_secrets[@]}" -gt 0 ]; then
+              missing_list=$(IFS=', '; echo "${missing_secrets[*]}")
+              echo "::notice::Signed release outputs skipped; missing GitHub Actions secrets: $missing_list"
+              echo "Missing release secrets: $missing_list" >> "$GITHUB_STEP_SUMMARY"
+            else
+              echo "Signed release outputs are only produced by manual workflow dispatch."
+            fi
+          fi
+      - name: Prepare and sync Capacitor Android project
+        env:
+          APP_SERVER_URL: ${{ github.event_name == 'push' && 'https://voxliva-staging-app-staging.up.railway.app' || secrets.APP_SERVER_URL || 'https://voxliva-staging-app-staging.up.railway.app' }}
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
         run: |
-          test -n "$APP_SERVER_URL"
-          sed -i "s#https://YOUR-DOMAIN-HERE#$APP_SERVER_URL#" android-app/capacitor.config.json
           cd android-app && bash ./prepare-android.sh
       - uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android-app/android/**/*.gradle*', 'android-app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('android-app/package-lock.json', 'android-app/prepare-android.sh') }}
       - name: Build debug APK
         working-directory: android-app/android
         run: ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with: { name: voxliva-debug-apk, path: android-app/android/app/build/outputs/apk/debug/*.apk }
-
-  release-apk:
-    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: ubuntu-latest
-    env:
-      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: signing
-        name: Check release signing secrets
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then echo "available=true" >> "$GITHUB_OUTPUT"; else echo "available=false" >> "$GITHUB_OUTPUT"; echo "Release signing secrets missing; signed artifact will be skipped."; fi
-      - uses: actions/setup-node@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { node-version: 20 }
-      - uses: actions/setup-java@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { distribution: temurin, java-version: '17' }
-      - uses: android-actions/setup-android@v3
-        if: steps.signing.outputs.available == 'true'
-      - run: npm install --no-audit --no-fund && npm test && npm run build
-        if: steps.signing.outputs.available == 'true'
-      - name: Prepare signed Android build
+      - name: Configure release signing
         if: steps.signing.outputs.available == 'true'
         env:
-          APP_SERVER_URL: ${{ secrets.APP_SERVER_URL }}
-          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          test -n "$APP_SERVER_URL"
-          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD"
-          sed -i "s#https://YOUR-DOMAIN-HERE#$APP_SERVER_URL#" android-app/capacitor.config.json
-          cd android-app && bash ./prepare-android.sh
-          mkdir -p signing && printf '%s' "$KEYSTORE_BASE64" | base64 -d > signing/voxliva-release.jks
+          mkdir -p android-app/signing
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > android-app/signing/voxliva-release.jks
           export KEYSTORE_PATH="$GITHUB_WORKSPACE/android-app/signing/voxliva-release.jks"
           echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
           echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
           echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-          ./configure-signing.sh
-      - uses: actions/cache@v4
-        if: steps.signing.outputs.available == 'true'
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android-app/android/**/*.gradle*', 'android-app/android/gradle/wrapper/gradle-wrapper.properties') }}
-      - name: Build signed release APK
+          cd android-app && ./configure-signing.sh
+      - name: Build signed release APK and AAB
         if: steps.signing.outputs.available == 'true'
         working-directory: android-app/android
-        run: ./gradlew assembleRelease
+        run: ./gradlew assembleRelease bundleRelease
       - uses: actions/upload-artifact@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { name: voxliva-release-apk, path: android-app/android/app/build/outputs/apk/release/*.apk }
-
-  release-aab:
-    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
-    runs-on: ubuntu-latest
-    env:
-      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-    steps:
-      - uses: actions/checkout@v4
-      - id: signing
-        name: Check release signing secrets
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then echo "available=true" >> "$GITHUB_OUTPUT"; else echo "available=false" >> "$GITHUB_OUTPUT"; echo "Release signing secrets missing; signed artifact will be skipped."; fi
-      - uses: actions/setup-node@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { node-version: 20 }
-      - uses: actions/setup-java@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { distribution: temurin, java-version: '17' }
-      - uses: android-actions/setup-android@v3
-        if: steps.signing.outputs.available == 'true'
-      - run: npm install --no-audit --no-fund && npm test && npm run build
-        if: steps.signing.outputs.available == 'true'
-      - name: Prepare signed Android build
-        if: steps.signing.outputs.available == 'true'
-        env:
-          APP_SERVER_URL: ${{ secrets.APP_SERVER_URL }}
-          GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
-        run: |
-          test -n "$APP_SERVER_URL"
-          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD"
-          sed -i "s#https://YOUR-DOMAIN-HERE#$APP_SERVER_URL#" android-app/capacitor.config.json
-          cd android-app && bash ./prepare-android.sh
-          mkdir -p signing && printf '%s' "$KEYSTORE_BASE64" | base64 -d > signing/voxliva-release.jks
-          export KEYSTORE_PATH="$GITHUB_WORKSPACE/android-app/signing/voxliva-release.jks"
-          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-          ./configure-signing.sh
-      - uses: actions/cache@v4
         if: steps.signing.outputs.available == 'true'
         with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android-app/android/**/*.gradle*', 'android-app/android/gradle/wrapper/gradle-wrapper.properties') }}
-      - name: Build signed release AAB
-        if: steps.signing.outputs.available == 'true'
-        working-directory: android-app/android
-        run: ./gradlew bundleRelease
+          name: voxliva-release-apk
+          path: android-app/android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: steps.signing.outputs.available == 'true'
-        with: { name: voxliva-release-aab, path: android-app/android/app/build/outputs/bundle/release/*.aab }
+        with:
+          name: voxliva-release-aab
+          path: android-app/android/app/build/outputs/bundle/release/*.aab
+          if-no-files-found: error
