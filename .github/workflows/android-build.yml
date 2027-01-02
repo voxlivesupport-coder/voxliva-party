@@ -151,7 +151,7 @@ jobs:
           keytool -list -keystore "$KEYSTORE_PATH" \
             -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
           echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          cd android-app && ./configure-signing.sh
+          cd android-app && bash ./configure-signing.sh
           keytool -list -v -keystore "$KEYSTORE_PATH" \
             -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" \
             | awk '/SHA1:|SHA256:/ { print }' >> "$GITHUB_STEP_SUMMARY"
@@ -254,7 +254,7 @@ jobs:
           keytool -list -keystore "$KEYSTORE_PATH" \
             -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
           echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          cd android-app && ./configure-signing.sh
+          cd android-app && bash ./configure-signing.sh
           keytool -list -v -keystore "$KEYSTORE_PATH" \
             -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" \
             | awk '/SHA1:|SHA256:/ { print }' >> "$GITHUB_STEP_SUMMARY"
