@@ -1,150 +1,307 @@
 name: Android builds
+
 on:
   workflow_dispatch:
   push:
-    tags: ['v*']
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
 
 jobs:
   debug-apk:
+    name: Debug APK
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
-        with: { node-version: 20 }
+        with:
+          node-version: 20
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: android-actions/setup-android@v3
-      - run: npm install --no-audit --no-fund
-      - run: npm test
-      - run: npm run build
-      - name: Prepare Android app
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run tests
+        run: npm test
+      - name: Build web assets
+        run: npm run build
+      - name: Prepare Android project
         env:
           APP_SERVER_URL: ${{ secrets.APP_SERVER_URL }}
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          REQUIRE_FIREBASE_CONFIG: 'true'
+        run: bash android-app/prepare-android.sh
+      - name: Verify Firebase project matches staging
+        env:
+          APP_SERVER_URL: ${{ secrets.APP_SERVER_URL }}
         run: |
-          test -n "$APP_SERVER_URL"
-          sed -i "s#https://YOUR-DOMAIN-HERE#$APP_SERVER_URL#" android-app/capacitor.config.json
-          cd android-app && bash ./prepare-android.sh
+          curl --fail --silent --show-error --retry 3 \
+            "$APP_SERVER_URL/api/config/firebase" \
+            --output "$RUNNER_TEMP/firebase-web-config.json"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const native = JSON.parse(fs.readFileSync('android-app/android/app/google-services.json', 'utf8'));
+          const web = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/firebase-web-config.json`, 'utf8'));
+          if (web.enabled !== true || !web.config?.projectId ||
+              web.config.projectId !== native.project_info?.project_id) {
+            throw new Error('Android and staging Firebase project IDs do not match or Firebase is disabled.');
+          }
+          NODE
       - uses: actions/cache@v4
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android-app/android/**/*.gradle*', 'android-app/android/gradle/wrapper/gradle-wrapper.properties') }}
+          key: ${{ runner.os }}-gradle-${{ hashFiles('package-lock.json', 'android-app/package.json') }}-agp8.10.1-gradle8.11.1-api36
+      - name: Validate Android project and Gradle
+        working-directory: android-app/android
+        run: |
+          test -f app/src/main/AndroidManifest.xml
+          grep -q "project(':capacitor-firebase-authentication')" app/capacitor.build.gradle
+          grep -q "compileSdkVersion = 36" variables.gradle
+          grep -q "targetSdkVersion = 36" variables.gradle
+          grep -q "com.android.tools.build:gradle:8.10.1" build.gradle
+          grep -q "gradle-8.11.1-all.zip" gradle/wrapper/gradle-wrapper.properties
+          ./gradlew --no-daemon --version
       - name: Build debug APK
         working-directory: android-app/android
-        run: ./gradlew assembleDebug
+        run: ./gradlew --no-daemon assembleDebug
+      - name: Verify debug APK package
+        run: |
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging \
+            android-app/android/app/build/outputs/apk/debug/app-debug.apk \
+            | grep -q "^package: name='com.voxliva.app'"
       - uses: actions/upload-artifact@v4
-        with: { name: voxliva-debug-apk, path: android-app/android/app/build/outputs/apk/debug/*.apk }
+        with:
+          name: voxliva-debug-apk
+          path: android-app/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+      - name: Remove temporary Firebase configuration
+        if: always()
+        run: rm -f android-app/android/app/google-services.json "$RUNNER_TEMP/firebase-web-config.json"
 
   release-apk:
-    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+    name: Signed release APK
     runs-on: ubuntu-latest
-    env:
-      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-      - id: signing
-        name: Check release signing secrets
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then echo "available=true" >> "$GITHUB_OUTPUT"; else echo "available=false" >> "$GITHUB_OUTPUT"; echo "Release signing secrets missing; signed artifact will be skipped."; fi
       - uses: actions/setup-node@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { node-version: 20 }
+        with:
+          node-version: 20
       - uses: actions/setup-java@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { distribution: temurin, java-version: '17' }
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: android-actions/setup-android@v3
-        if: steps.signing.outputs.available == 'true'
-      - run: npm install --no-audit --no-fund && npm test && npm run build
-        if: steps.signing.outputs.available == 'true'
-      - name: Prepare signed Android build
-        if: steps.signing.outputs.available == 'true'
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run tests
+        run: npm test
+      - name: Build web assets
+        run: npm run build
+      - name: Prepare Android project
         env:
           APP_SERVER_URL: ${{ secrets.APP_SERVER_URL }}
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          REQUIRE_FIREBASE_CONFIG: 'true'
+        run: bash android-app/prepare-android.sh
+      - name: Verify Firebase project matches staging
+        env:
+          APP_SERVER_URL: ${{ secrets.APP_SERVER_URL }}
         run: |
-          test -n "$APP_SERVER_URL"
-          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD"
-          sed -i "s#https://YOUR-DOMAIN-HERE#$APP_SERVER_URL#" android-app/capacitor.config.json
-          cd android-app && bash ./prepare-android.sh
-          mkdir -p signing && printf '%s' "$KEYSTORE_BASE64" | base64 -d > signing/voxliva-release.jks
-          export KEYSTORE_PATH="$GITHUB_WORKSPACE/android-app/signing/voxliva-release.jks"
-          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-          ./configure-signing.sh
+          curl --fail --silent --show-error --retry 3 \
+            "$APP_SERVER_URL/api/config/firebase" \
+            --output "$RUNNER_TEMP/firebase-web-config.json"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const native = JSON.parse(fs.readFileSync('android-app/android/app/google-services.json', 'utf8'));
+          const web = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/firebase-web-config.json`, 'utf8'));
+          if (web.enabled !== true || !web.config?.projectId ||
+              web.config.projectId !== native.project_info?.project_id) {
+            throw new Error('Android and staging Firebase project IDs do not match or Firebase is disabled.');
+          }
+          NODE
       - uses: actions/cache@v4
-        if: steps.signing.outputs.available == 'true'
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android-app/android/**/*.gradle*', 'android-app/android/gradle/wrapper/gradle-wrapper.properties') }}
-      - name: Build signed release APK
-        if: steps.signing.outputs.available == 'true'
+          key: ${{ runner.os }}-gradle-${{ hashFiles('package-lock.json', 'android-app/package.json') }}-agp8.10.1-gradle8.11.1-api36
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" \
+            && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD"
+          test "$KEY_ALIAS" = voxliva
+          export KEYSTORE_PATH="$RUNNER_TEMP/voxliva-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" \
+            -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          cd android-app && ./configure-signing.sh
+          keytool -list -v -keystore "$KEYSTORE_PATH" \
+            -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" \
+            | awk '/SHA1:|SHA256:/ { print }' >> "$GITHUB_STEP_SUMMARY"
+          printf '\nAdd the release SHA-1 and SHA-256 fingerprints above to Firebase Console > Project settings > Android app com.voxliva.app if they are not registered already.\n' >> "$GITHUB_STEP_SUMMARY"
+          if ! node -e "const j=require('./android-app/android/app/google-services.json');const c=j.client?.find(x=>x.client_info?.android_client_info?.package_name==='com.voxliva.app');process.exit(c?.oauth_client?.some(x=>x.client_type===1)?0:1)"; then
+            printf '\nNo Android OAuth client was found in google-services.json; register the fingerprints, enable Google sign-in, and refresh the secret from Firebase Console.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Validate Android project and Gradle
         working-directory: android-app/android
-        run: ./gradlew assembleRelease
+        run: |
+          grep -q "project(':capacitor-firebase-authentication')" app/capacitor.build.gradle
+          grep -q "compileSdkVersion = 36" variables.gradle
+          grep -q "targetSdkVersion = 36" variables.gradle
+          ./gradlew --no-daemon --version
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/voxliva-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        working-directory: android-app/android
+        run: ./gradlew --no-daemon assembleRelease
+      - name: Verify release APK signature and package
+        run: |
+          APK=android-app/android/app/build/outputs/apk/release/app-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$APK"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$APK" \
+            | grep -q "^package: name='com.voxliva.app'"
       - uses: actions/upload-artifact@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { name: voxliva-release-apk, path: android-app/android/app/build/outputs/apk/release/*.apk }
+        with:
+          name: voxliva-release-apk
+          path: android-app/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+      - name: Remove temporary signing and Firebase files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/voxliva-release.jks" "$RUNNER_TEMP/firebase-web-config.json" android-app/android/app/google-services.json
 
   release-aab:
-    if: ${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v') }}
+    name: Signed release AAB
     runs-on: ubuntu-latest
-    env:
-      KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
-      KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-      KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-      KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
-      - id: signing
-        name: Check release signing secrets
-        run: |
-          if [ -n "$KEYSTORE_BASE64" ] && [ -n "$KEYSTORE_PASSWORD" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASSWORD" ]; then echo "available=true" >> "$GITHUB_OUTPUT"; else echo "available=false" >> "$GITHUB_OUTPUT"; echo "Release signing secrets missing; signed artifact will be skipped."; fi
       - uses: actions/setup-node@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { node-version: 20 }
+        with:
+          node-version: 20
       - uses: actions/setup-java@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { distribution: temurin, java-version: '17' }
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: android-actions/setup-android@v3
-        if: steps.signing.outputs.available == 'true'
-      - run: npm install --no-audit --no-fund && npm test && npm run build
-        if: steps.signing.outputs.available == 'true'
-      - name: Prepare signed Android build
-        if: steps.signing.outputs.available == 'true'
+        with:
+          packages: |
+            platform-tools
+            platforms;android-36
+            build-tools;36.0.0
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Run tests
+        run: npm test
+      - name: Build web assets
+        run: npm run build
+      - name: Prepare Android project
         env:
           APP_SERVER_URL: ${{ secrets.APP_SERVER_URL }}
           GOOGLE_SERVICES_JSON_B64: ${{ secrets.GOOGLE_SERVICES_JSON_B64 }}
+          REQUIRE_FIREBASE_CONFIG: 'true'
+        run: bash android-app/prepare-android.sh
+      - name: Verify Firebase project matches staging
+        env:
+          APP_SERVER_URL: ${{ secrets.APP_SERVER_URL }}
         run: |
-          test -n "$APP_SERVER_URL"
-          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD"
-          sed -i "s#https://YOUR-DOMAIN-HERE#$APP_SERVER_URL#" android-app/capacitor.config.json
-          cd android-app && bash ./prepare-android.sh
-          mkdir -p signing && printf '%s' "$KEYSTORE_BASE64" | base64 -d > signing/voxliva-release.jks
-          export KEYSTORE_PATH="$GITHUB_WORKSPACE/android-app/signing/voxliva-release.jks"
-          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
-          echo "KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
-          echo "KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
-          echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
-          ./configure-signing.sh
+          curl --fail --silent --show-error --retry 3 \
+            "$APP_SERVER_URL/api/config/firebase" \
+            --output "$RUNNER_TEMP/firebase-web-config.json"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const native = JSON.parse(fs.readFileSync('android-app/android/app/google-services.json', 'utf8'));
+          const web = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/firebase-web-config.json`, 'utf8'));
+          if (web.enabled !== true || !web.config?.projectId ||
+              web.config.projectId !== native.project_info?.project_id) {
+            throw new Error('Android and staging Firebase project IDs do not match or Firebase is disabled.');
+          }
+          NODE
       - uses: actions/cache@v4
-        if: steps.signing.outputs.available == 'true'
         with:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: ${{ runner.os }}-gradle-${{ hashFiles('android-app/android/**/*.gradle*', 'android-app/android/gradle/wrapper/gradle-wrapper.properties') }}
-      - name: Build signed release AAB
-        if: steps.signing.outputs.available == 'true'
+          key: ${{ runner.os }}-gradle-${{ hashFiles('package-lock.json', 'android-app/package.json') }}-agp8.10.1-gradle8.11.1-api36
+      - name: Configure release signing
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          test -n "$KEYSTORE_BASE64" && test -n "$KEYSTORE_PASSWORD" \
+            && test -n "$KEY_ALIAS" && test -n "$KEY_PASSWORD"
+          test "$KEY_ALIAS" = voxliva
+          export KEYSTORE_PATH="$RUNNER_TEMP/voxliva-release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          keytool -list -keystore "$KEYSTORE_PATH" \
+            -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" >/dev/null
+          echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          cd android-app && ./configure-signing.sh
+          keytool -list -v -keystore "$KEYSTORE_PATH" \
+            -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" \
+            | awk '/SHA1:|SHA256:/ { print }' >> "$GITHUB_STEP_SUMMARY"
+          printf '\nAdd the release SHA-1 and SHA-256 fingerprints above to Firebase Console > Project settings > Android app com.voxliva.app if they are not registered already.\n' >> "$GITHUB_STEP_SUMMARY"
+          if ! node -e "const j=require('./android-app/android/app/google-services.json');const c=j.client?.find(x=>x.client_info?.android_client_info?.package_name==='com.voxliva.app');process.exit(c?.oauth_client?.some(x=>x.client_type===1)?0:1)"; then
+            printf '\nNo Android OAuth client was found in google-services.json; register the fingerprints, enable Google sign-in, and refresh the secret from Firebase Console.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Validate Android project and Gradle
         working-directory: android-app/android
-        run: ./gradlew bundleRelease
+        run: |
+          grep -q "project(':capacitor-firebase-authentication')" app/capacitor.build.gradle
+          grep -q "compileSdkVersion = 36" variables.gradle
+          grep -q "targetSdkVersion = 36" variables.gradle
+          ./gradlew --no-daemon --version
+      - name: Build signed release AAB
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/voxliva-release.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        working-directory: android-app/android
+        run: ./gradlew --no-daemon bundleRelease
+      - name: Verify release AAB signature and package
+        run: |
+          AAB=android-app/android/app/build/outputs/bundle/release/app-release.aab
+          jarsigner -verify "$AAB" >/dev/null
+          unzip -Z1 "$AAB" | grep -Eq '^META-INF/[^/]+\.(RSA|DSA|EC)$'
+          curl --fail --silent --show-error --location \
+            https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar \
+            --output "$RUNNER_TEMP/bundletool.jar"
+          java -jar "$RUNNER_TEMP/bundletool.jar" dump manifest \
+            --bundle "$AAB" --module base > "$RUNNER_TEMP/aab-manifest.xml"
+          grep -Eq '<manifest[^>]*package="com\.voxliva\.app"' "$RUNNER_TEMP/aab-manifest.xml"
       - uses: actions/upload-artifact@v4
-        if: steps.signing.outputs.available == 'true'
-        with: { name: voxliva-release-aab, path: android-app/android/app/build/outputs/bundle/release/*.aab }
+        with:
+          name: voxliva-release-aab
+          path: android-app/android/app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+      - name: Remove temporary signing and Firebase files
+        if: always()
+        run: rm -f "$RUNNER_TEMP/voxliva-release.jks" "$RUNNER_TEMP/bundletool.jar" "$RUNNER_TEMP/firebase-web-config.json" android-app/android/app/google-services.json
